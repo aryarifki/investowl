@@ -13,7 +13,7 @@ export default withAuth(
       }
     }
 
-    // Redirect halaman pending ke home karena akses publik terbuka
+    // Redirect halaman pending ke home
     if (path === "/pending") {
       return NextResponse.redirect(new URL("/", req.url));
     }
@@ -22,21 +22,46 @@ export default withAuth(
     callbacks: {
       authorized: ({ token, req }) => {
         const path = req.nextUrl.pathname;
-        // Hanya rute admin yang wajib login dan ber-role admin
+
+        // Admin wajib login dan memiliki role admin
         if (path.startsWith("/admin")) {
           return !!token && token.role === "admin";
         }
-        // Semua rute lainnya terbuka untuk umum (guest) tanpa wajib login
+
+        // Rute VIP yang wajib login (Guest otomatis diarahkan ke /login)
+        const protectedRoutes = [
+          "/signal",
+          "/konglo",
+          "/foreign",
+          "/backtest",
+          "/nyangkut",
+          "/whales",
+        ];
+
+        if (protectedRoutes.some((route) => path === route || path.startsWith(`${route}/`))) {
+          return !!token;
+        }
+
+        // Rute publik (Home /, Detail Saham /[ticker], Login /login) bebas diakses guest
         return true;
       },
+    },
+    pages: {
+      signIn: "/login",
     },
   }
 );
 
 export const config = {
-  // Hanya jalankan middleware untuk proteksi admin dan redirect pending
+  // Jalankan proxy middleware hanya pada rute yang diproteksi
   matcher: [
     "/admin/:path*",
+    "/signal/:path*",
+    "/konglo/:path*",
+    "/foreign/:path*",
+    "/backtest/:path*",
+    "/nyangkut/:path*",
+    "/whales/:path*",
     "/pending",
   ],
 };

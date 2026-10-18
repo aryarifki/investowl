@@ -66,25 +66,66 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# ── Custom Rate Limiting Middleware (Keamanan Anti-Spam/Bot) ──
+def extract_client_ip(request: Request) -> str:
+    """Mengekstrak IP asli pengunjung melalui header Cloudflare atau reverse proxy."""
+    cf_ip = request.headers.get("cf-connecting-ip")
+    if cf_ip and cf_ip.strip():
+        return cf_ip.strip()
+    
+    forwarded = request.headers.get("x-forwarded-for")
+    if forwarded and forwarded.strip():
+        return forwarded.split(",")[0].strip()
+        
+    real_ip = request.headers.get("x-real-ip")
+    if real_ip and real_ip.strip():
+        return real_ip.strip()
+
+    if request.client and request.client.host:
+        return request.client.host.strip()
+
+    return "127.0.0.1"
+
+# ── Custom Rate Limiting Middleware (Keamanan Anti-Spam/Bot & Real IP Protection) ──
 @app.middleware("http")
 async def rate_limit_middleware(request: Request, call_next):
-    if "/api/foreign-flow" in request.url.path or "/api/bandar" in request.url.path:
-        client_ip = request.client.host
-        endpoint = request.url.path
-        key = f"rate_limit:{client_ip}:{endpoint}"
-        
-        if redis_client:
+    path = request.url.path
+
+    # Tentukan batas limit berdasarkan kelompok endpoint
+    limit = 0
+    group = ""
+    
+    if path.startswith("/api/users/sync") or path.startswith("/api/v1/auth"):
+        limit = 20  # Max 20 req/menit untuk auth/sync
+        group = "auth"
+    elif any(path.startswith(prefix) for prefix in [
+        "/api/bandar", "/api/foreign-flow", "/api/broker-flow", 
+        "/api/signal", "/api/forensic", "/api/nyangkut", "/api/stocks"
+    ]):
+        limit = 80  # Max 80 req/menit untuk data browsing, mencegah scraping masif
+        group = "data"
+
+    if limit > 0 and redis_client:
+        try:
+            client_ip = extract_client_ip(request)
+            key = f"rate_limit:{group}:{client_ip}"
             count = redis_client.incr(key)
             if count == 1:
                 redis_client.expire(key, 60)
-            if count > 30:
+            if count > limit:
                 return JSONResponse(
-                    status_code=429, 
-                    content={"detail": "Rate limit exceeded. Maksimum 30 request per menit."}
+                    status_code=429,
+                    content={
+                        "detail": f"Rate limit exceeded. Terlalu banyak permintaan pada grup '{group}'. Silakan tunggu 1 menit.",
+                        "retry_after": 60
+                    },
+                    headers={"Retry-After": "60"}
                 )
-    
+        except Exception as e:
+            # Jika Redis mengalami kegagalan sesaat, bypass agar tidak memblokir pengguna normal
+            pass
+
     response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
     return response
 
 # ── Routers ──
