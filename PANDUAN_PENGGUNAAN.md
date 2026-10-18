@@ -275,11 +275,31 @@ Khusus untuk pengguna yang email-nya terdaftar di variabel lingkungan `ADMIN_EMA
 
 ---
 
-## 9. Asisten Interaktif Telegram & Mobile Command Center
+## 9. Komunitas Telegram, Forum Topics & Mobile Command Center
 
-Untuk kemudahan akses data kapan saja melalui perangkat ponsel, seluruh fitur Investowl terintegrasi langsung dengan asisten bot Telegram resmi (`@IDXadryanBot`):
+InvestOwl terintegrasi penuh dengan ekosistem **Telegram Supergroup** resmi dan asisten bot interaktif (`@IDXadryanBot`):
 
-### Fitur Interaktif:
+* 🔗 **Tautan Komunitas Resmi**: [https://t.me/theinvestowl_id](https://t.me/theinvestowl_id) (`@theinvestowl_id`)
+
+### A. Struktur 4 Forum Topics Supergroup:
+Pesan otomatis dan diskusi bursa dipisahkan secara rapi ke dalam topik-topik khusus menggunakan parameter Telegram `message_thread_id`:
+
+1. **Topik `signal` (Topic ID: 3)**:
+   - Pengiriman instan sinyal beli momentum (*Strong Buy* & *Buy*) hasil scan AI & Smart Money.
+   - *Daily Radar Digest* (rekap 10 emiten terbaik terverifikasi AI).
+   - *No-Signals Diagnostic Report* (alasan penolakan pasar, dynamic threshold, dan top 5 near-miss saat bursa sepi).
+2. **Topik `stats & audit` (Topic ID: 4)**:
+   - **Audit Sinyal Harian**: Rekapitulasi posisi yang ditutup (`WIN`, `LOSS`, `EXPIRED`), P&L rata-rata, dan scorecard Win Rate kumulatif.
+   - **MLOps AI Lifecycle**: Pemantauan *concept drift*, *feature drift*, dan laporan pemicu retraining mingguan model LightGBM Purged CV.
+   - **Pipeline Telemetry**: Laporan eksekusi 7 tahap cronjob harian (`run_daily.sh`) pasca-penutupan pasar.
+   - **SRE Dead Man's Switch**: Peringatan darurat otomatis jika terdapat tahap pipeline yang gagal.
+   - **Statistik Cloudflare**: Rekapitulasi pengunjung mingguan & bulanan (Total Requests, Pengunjung Unik IP, Bandwidth, Cache Hit Ratio, Top 5 Negara, dan Top Endpoints).
+3. **Topik `News & Report` (Topic ID: 13)**:
+   - Saluran khusus untuk kurasi berita bursa BEI, aksi korporasi, dan riset sentimen emiten.
+4. **Topik `General` (Topic ID: 1)**:
+   - Diskusi bebas komunitas dan pusat eksekusi perintah bot interaktif.
+
+### B. Fitur Asisten Bot Interaktif (`@IDXadryanBot`):
 1. **Analisis Saham & Bandarmologi Instan**:
    - Ketik `/cek BBCA` untuk melihat harga penutupan terakhir, sinyal bandar (*Big Acc*, *Neutral*, *Dist*), skor Smart Money, dan net flow asing/lokal.
 2. **Top AI Signals Harian**:

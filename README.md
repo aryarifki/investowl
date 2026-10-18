@@ -7,6 +7,7 @@
 [![Redis](https://img.shields.io/badge/Cache-Redis-DC382D?style=flat-square&logo=redis)](https://redis.io/)
 [![Tailwind CSS v4](https://img.shields.io/badge/Styling-Tailwind%20CSS%20v4-38B2AC?style=flat-square&logo=tailwind-css)](https://tailwindcss.com/)
 [![Tests](https://img.shields.io/badge/Tests-61%20Passed-brightgreen?style=flat-square&logo=pytest)](https://docs.pytest.org/)
+[![Telegram Community](https://img.shields.io/badge/Telegram-@theinvestowl__id-2CA5E0?style=flat-square&logo=telegram)](https://t.me/theinvestowl_id)
 
 **Re-Tracker (The Investowl)** adalah platform analitik kuantitatif pasar modal tingkat lanjut (*Institutional Grade*) yang dirancang khusus untuk menganalisis **Bandarmologi (Smart Money Flow)** dan **Foreign Flow** pada saham-saham Bursa Efek Indonesia (IDX).
 
@@ -15,6 +16,7 @@ Platform ini mengintegrasikan model matematika kuantitatif (*Greedy Matching* co
 ---
 
 > 📚 **Dokumentasi Terkait:**
+> - 💬 **[Telegram Community](https://t.me/theinvestowl_id)**: Supergroup diskusi, sinyal radar, dan audit pasar modal (`@theinvestowl_id`).
 > - 📘 **[PANDUAN_PENGGUNAAN.md](./PANDUAN_PENGGUNAAN.md)**: Panduan detail penggunaan seluruh fitur, interpretasi metrik, dan operasional.
 > - 🤖 **[PANDUAN_AI_MACHINE_LEARNING.md](./PANDUAN_AI_MACHINE_LEARNING.md)**: Panduan detail memahami AI Machine Learning (P(WIN), MAE/MFE, dan Half-Kelly sizing).
 > - 📝 **[CHANGELOG.md](./CHANGELOG.md)**: Riwayat lengkap perubahan versi, refactoring arsitektur, dan optimasi performa.
@@ -90,9 +92,17 @@ Platform ini mengintegrasikan model matematika kuantitatif (*Greedy Matching* co
 - **🖥️ System Logs & Interactive Job Control Center (`/logs`)**:
   - Pusat pemantauan log dan kontrol eksekusi 9 job otomatisasi SMtracker (Daily Backfill, Monthly Backfill, DB Health Audit, ETL Flow, Scanner AI, Telegram Auditor, Fundamentals & Governance, Full Pipeline, Database Backup) dengan tampilan emulator terminal Linux.
   - Dilengkapi tombol pemicu manual (*Run Now*), modal parameter dinamis kontekstual (Universe, Rentang Bulan, Komponen Fundamental, Tahun/Kuartal, Mode Aman Alert-Only), tombol pembatalan proses (*Stop Job*), tombol penghapusan file log (*Clear Log*), badge status proses aktif beranimasi (`IDLE`, `RUNNING`, `SUCCESS`, `FAILED`), proteksi konkurensi (*concurrency lock*), dan dropdown riwayat file log historis.
-- **🤖 Integrasi Telegram AI Assistant & Mobile Command Center**:
-  - Seluruh fitur utama Investowl (sinyal harian, screener akumulasi smart money, detail emiten, pergerakan broker whale, dan rotasi sektor) kini dapat diakses langsung via bot Telegram (`@IDXadryanBot`).
+- **🤖 Integrasi Telegram AI Assistant, Forum Topics & Mobile Command Center**:
+  - Seluruh fitur utama Investowl (sinyal harian, screener akumulasi smart money, detail emiten, pergerakan broker whale, dan rotasi sektor) kini dapat diakses langsung via bot Telegram master (`@IDXadryanBot`).
+  - Terhubung ke Supergroup resmi [https://t.me/theinvestowl_id](https://t.me/theinvestowl_id) dengan perutean multi-topik berbasis `message_thread_id`:
+    - 🎯 **Topik `signal` (ID: 3)**: Pengiriman instan sinyal beli momentum (*Strong Buy* & *Buy*), *Daily Radar Digest*, dan *No-Signals Diagnostic Report*.
+    - 📊 **Topik `stats & audit` (ID: 4)**: Audit sinyal tertutup (`WIN`/`LOSS`/`EXP`), laporan siklus hidup retraining AI MLOps, telemetri pipeline cronjob 7 tahap (`run_daily.sh`), SRE Dead Man's Switch alerts, dan laporan statistik trafik Cloudflare.
+    - 📰 **Topik `News & Report` (ID: 13)**: Saluran kurasi berita bursa dan riset emiten.
+    - 💬 **Topik `General` (ID: 1)**: Diskusi umum dan interaksi tanya jawab asisten bot 24/7.
   - Ditenagai oleh Google Gemini AI dengan pemanggilan tool nyata (*Function Calling*) ke backend FastAPI (`http://localhost:8001`) dan database PostgreSQL, multi-model failover otomatis, dan memori percakapan berlanjut (*multi-turn session*).
+- **☁️ Cloudflare Traffic & Visitor Analytics Reporter**:
+  - Layanan pelaporan trafik otomatis serverless berbasis Cloudflare GraphQL Analytics API.
+  - Mengirim rekapitulasi mingguan (Senin 08:00 WIB) dan bulanan (tanggal 1 08:00 WIB) ke topik `stats & audit` mencakup total requests, unique visitors IP, bandwidth, cache hit ratio, origin server load, top 5 negara pengunjung, dan top endpoints terpopuler.
 - **🏛️ Deteksi Relasi Afiliasi Broker & Pengendali (Governance Breadcrumb Engine)**:
   - Deteksi otomatis hubungan tata kelola antara broker pelaksana dan emiten yang dianalisis: kesamaan pengendali, komisaris/direksi terafiliasi, kesamaan alamat kantor pusat, atau kepemilikan saham signifikan (misal: Broker II / Danatama Makmur Sekuritas pada emiten BULL, SQ pada BBCA, LG pada ADRO/ESSA/MBMA, EP pada konglomerasi MNC, CC/NI/OD pada perbankan BUMN).
   - Menyajikan *observational research hypothesis* langsung pada header detail dan tabel broker tanpa tuduhan insider trading.

@@ -181,10 +181,10 @@ export default function HomePage() {
               <Icon icon="ph:envelope-simple-duotone" width="16" />
             </a>
             <a
-              href="https://t.me/theinvestowl"
+              href="https://t.me/theinvestowl_id"
               target="_blank"
               rel="noopener noreferrer"
-              title="Telegram Channel: @theinvestowl"
+              title="Komunitas Telegram: @theinvestowl_id"
               className="w-8 h-8 rounded-xl bg-[var(--md-sys-color-surface-container)] border border-[var(--md-sys-color-outline-variant)]/50 flex items-center justify-center text-[var(--md-sys-color-on-surface-variant)] hover:text-sky-500 hover:border-sky-500/50 hover:bg-[var(--md-sys-color-surface-container-high)] transition-all duration-200 shadow-2xs"
             >
               <Icon icon="ph:telegram-logo-duotone" width="16" />

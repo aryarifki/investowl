@@ -4,6 +4,35 @@ Seluruh perubahan penting pada proyek **Re-Tracker (The Investowl)** didokumenta
 
 ---
 
+## [1.8.0] - 2026-10-18
+
+### 🦉 Telegram Supergroup Forum Topics, Community Link & Cloudflare Traffic Analytics
+
+Pembaruan integrasi notifikasi terdistribusi berbasis Telegram Supergroup Forum Topics, migrasi saluran komunitas resmi, serta penambahan engine analitik pelaporan trafik pengunjung Cloudflare otomatis.
+
+#### Ditambahkan (Added)
+- **Komunitas Telegram Supergroup Baru**:
+  - Saluran resmi komunitas InvestOwl dimigrasikan ke [https://t.me/theinvestowl_id](https://t.me/theinvestowl_id) (`@theinvestowl_id`).
+- **Arsitektur Perutean 4 Forum Topics Telegram (`message_thread_id`)**:
+  - 🎯 **Topik `signal` (Topic ID: 3)**: Pengiriman otomatis sinyal beli momentum Wyckoff, High-Conviction Picks, dan evaluasi diagnostik pasar sepi (*No-Signals Report*).
+  - 📊 **Topik `stats & audit` (Topic ID: 4)**: Audit sinyal tertutup harian (`WIN`/`LOSS`/`EXP`), MLOps AI lifecycle retrain report, telemetri pipeline cronjob harian (`run_daily.sh`), SRE Dead Man's Switch alerts, dan laporan statistik trafik Cloudflare.
+  - 📰 **Topik `News & Report` (Topic ID: 13)**: Portal kurasi berita bursa dan riset makro.
+  - 💬 **Topik `General` (Topic ID: 1)**: Diskusi umum dan interaksi tanya jawab asisten bot 24/7.
+- **Engine Pelaporan Trafik Cloudflare (`backend/scripts/cloudflare_traffic_reporter.py`)**:
+  - Mengambil data analitik edge Cloudflare GraphQL API untuk zone `investowl.avenia.my.id`.
+  - Pelaporan otomatis berkala via Crontab:
+    - Mingguan: Setiap hari Senin pukul 08:00 WIB.
+    - Bulanan: Setiap tanggal 1 pukul 08:00 WIB.
+  - Metrik: Total Requests, Pengunjung Unik IP, Page Views, Bandwidth, Cache Hit Ratio %, Beban Origin, Top 5 Negara (dengan bendera emoji), Top 5 Endpoints, Distribusi Kode HTTP (2xx/3xx/4xx/5xx), dan Mitigasi Ancaman WAF.
+
+#### Diperbarui (Changed)
+- **Penyelarasan Tautan Telegram**:
+  - Memperbarui tombol Telegram di navbar beranda frontend (`app/page.tsx`) dan landing page Adryan (`avenia.my.id`) menjadi `https://t.me/theinvestowl_id`.
+- **Konsolidasi Bot Master**:
+  - Mengintegrasikan seluruh notifikasi sistem di bawah bot master `@IDXadryanBot`.
+
+---
+
 ## [1.7.0] - 2026-10-11
 
 ### 🚀 Quantitative Scanner v1.4.1 Refinements & AI Outcome Tracking Engine (Langkah B)
