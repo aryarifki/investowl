@@ -52,6 +52,18 @@ export default function BacktestDashboard() {
   const [statusFilter, setStatusFilter] = useState<string>("ALL");
   const [searchTerm, setSearchTerm] = useState<string>("");
 
+  React.useEffect(() => {
+    try {
+      const saved = localStorage.getItem("investowl_backtest_status_filter");
+      if (saved) setStatusFilter(saved);
+    } catch {}
+  }, []);
+
+  const handleStatusFilterChange = (status: string) => {
+    setStatusFilter(status);
+    try { localStorage.setItem("investowl_backtest_status_filter", status); } catch {}
+  };
+
   const { data: stats, isLoading: isStatsLoading, mutate: mutateStats } = useSWR<BacktestStats>(
     "/api/signal/backtest/stats",
     fetcher
@@ -174,7 +186,7 @@ export default function BacktestDashboard() {
               return (
                 <button
                   key={tab.key}
-                  onClick={() => setStatusFilter(tab.key)}
+                  onClick={() => handleStatusFilterChange(tab.key)}
                   className={`px-3 py-1.5 rounded-lg border transition-all cursor-pointer flex items-center gap-1.5 ${
                     active
                       ? "bg-[var(--md-sys-color-primary-container)] text-[var(--md-sys-color-on-primary-container)] border-[var(--md-sys-color-primary)]"

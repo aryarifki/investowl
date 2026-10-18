@@ -20,6 +20,25 @@ export default function ValidationTab({ ticker, analysisDate, windowDays, univer
   const [scanMode, setScanMode] = useState<"ticker" | "all">("ticker");
   const [showIndividual, setShowIndividual] = useState(false);
 
+  React.useEffect(() => {
+    try {
+      const savedMode = localStorage.getItem("investowl_validation_scan_mode");
+      if (savedMode === "ticker" || savedMode === "all") setScanMode(savedMode);
+      const savedInd = localStorage.getItem("investowl_validation_show_individual");
+      if (savedInd !== null) setShowIndividual(savedInd === "true");
+    } catch {}
+  }, []);
+
+  const handleSetScanMode = (mode: "ticker" | "all") => {
+    setScanMode(mode);
+    try { localStorage.setItem("investowl_validation_scan_mode", mode); } catch {}
+  };
+
+  const handleSetShowIndividual = (val: boolean) => {
+    setShowIndividual(val);
+    try { localStorage.setItem("investowl_validation_show_individual", String(val)); } catch {}
+  };
+
   const qs = "?window_days=" + windowDays + 
              (analysisDate ? "&analysis_date=" + analysisDate : "") + 
              "&horizon=" + horizon + 
@@ -97,13 +116,13 @@ export default function ValidationTab({ ticker, analysisDate, windowDays, univer
           
           <div className="flex items-center bg-[var(--md-sys-color-surface)] p-1.5 rounded-full border border-[var(--md-sys-color-outline-variant)] shadow-sm">
             <button 
-              onClick={() => setScanMode("ticker")} 
+              onClick={() => handleSetScanMode("ticker")} 
               className={`px-4 py-2 text-[10px] uppercase tracking-widest font-extrabold rounded-full transition-all duration-300 ${scanMode === "ticker" ? "bg-[var(--md-sys-color-primary-container)] text-[var(--md-sys-color-on-primary-container)] border border-[var(--md-sys-color-primary)] shadow-sm" : "text-[var(--md-sys-color-on-surface-variant)] hover:text-[var(--md-sys-color-on-surface)] border border-transparent"}`}
             >
               Current Ticker ({ticker})
             </button>
             <button 
-              onClick={() => setScanMode("all")} 
+              onClick={() => handleSetScanMode("all")} 
               className={`px-4 py-2 text-[10px] uppercase tracking-widest font-extrabold rounded-full transition-all duration-300 ${scanMode === "all" ? "bg-[var(--md-sys-color-primary-container)] text-[var(--md-sys-color-on-primary-container)] border border-[var(--md-sys-color-primary)] shadow-sm" : "text-[var(--md-sys-color-on-surface-variant)] hover:text-[var(--md-sys-color-on-surface)] border border-transparent"}`}
             >
               Watchlist ({universeMode})
@@ -167,7 +186,7 @@ export default function ValidationTab({ ticker, analysisDate, windowDays, univer
           
           <label className="flex items-center gap-2.5 cursor-pointer select-none">
             <div className="relative">
-              <input type="checkbox" className="sr-only" checked={showIndividual} onChange={(e) => setShowIndividual(e.target.checked)} />
+              <input type="checkbox" className="sr-only" checked={showIndividual} onChange={(e) => handleSetShowIndividual(e.target.checked)} />
               <div className={`block w-10 h-6 rounded-full transition-colors shadow-inner ${showIndividual ? "bg-[var(--md-sys-color-primary-container)] border border-[var(--md-sys-color-primary)]" : "bg-[var(--md-sys-color-surface)] border border-[var(--md-sys-color-outline-variant)]"}`}></div>
               <div className={`absolute left-[4px] top-[4px] bg-[var(--md-sys-color-outline-variant)] w-4 h-4 rounded-full transition-transform shadow-sm ${showIndividual ? "transform translate-x-4 bg-[var(--md-sys-color-primary)]" : ""}`}></div>
             </div>

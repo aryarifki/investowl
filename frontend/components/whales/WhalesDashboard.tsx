@@ -53,6 +53,54 @@ export default function WhalesDashboard() {
   const [isOpen, setIsOpen] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
+  // Restore selected broker and days on mount
+  useEffect(() => {
+    try {
+      const urlParams = new URLSearchParams(window.location.search);
+      const brokerParam = urlParams.get("broker");
+      const daysParam = urlParams.get("days");
+      const savedBroker = localStorage.getItem("investowl_whales_broker");
+      const savedDays = localStorage.getItem("investowl_whales_days");
+
+      if (brokerParam) {
+        setSelectedBroker(brokerParam.toUpperCase());
+      } else if (savedBroker) {
+        setSelectedBroker(savedBroker);
+      }
+
+      if (daysParam && !isNaN(Number(daysParam))) {
+        setDays(Number(daysParam));
+      } else if (savedDays && !isNaN(Number(savedDays))) {
+        setDays(Number(savedDays));
+      }
+    } catch {}
+  }, []);
+
+  const handleSelectBroker = (code: string) => {
+    const clean = code.toUpperCase().trim();
+    if (!clean) return;
+    setSelectedBroker(clean);
+    try {
+      localStorage.setItem("investowl_whales_broker", clean);
+      const url = new URL(window.location.href);
+      url.searchParams.set("broker", clean);
+      window.history.replaceState(null, "", url.toString());
+    } catch {}
+    setSearchTerm("");
+    setIsOpen(false);
+    inputRef.current?.blur();
+  };
+
+  const handleSetDays = (d: number) => {
+    setDays(d);
+    try {
+      localStorage.setItem("investowl_whales_days", String(d));
+      const url = new URL(window.location.href);
+      url.searchParams.set("days", String(d));
+      window.history.replaceState(null, "", url.toString());
+    } catch {}
+  };
+
   const { data: brokersList } = useSWR<BrokerWhaleListItem[]>(
     "/api/broker-flow/whales",
     fetcher
@@ -87,14 +135,6 @@ export default function WhalesDashboard() {
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, []);
 
-  const handleSelectBroker = (code: string) => {
-    const clean = code.toUpperCase().trim();
-    if (!clean) return;
-    setSelectedBroker(clean);
-    setSearchTerm("");
-    setIsOpen(false);
-    inputRef.current?.blur();
-  };
 
   const handleEnterSubmit = () => {
     const term = searchTerm.trim().toUpperCase();
@@ -238,7 +278,7 @@ export default function WhalesDashboard() {
             {[5, 10, 20, 60].map((d) => (
               <button
                 key={d}
-                onClick={() => setDays(d)}
+                onClick={() => handleSetDays(d)}
                 className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
                   days === d
                     ? "bg-[var(--md-sys-color-primary-container)] text-[var(--md-sys-color-on-primary-container)] border border-[var(--md-sys-color-primary)]"

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
 import useSWR from "swr";
 import { Icon } from "@iconify/react";
 import {
@@ -60,6 +60,39 @@ export default function BrokerFlowTab({ ticker, analysisDate, windowDays }: { ti
   const [customDistStart, setCustomDistStart] = useState<string | null>(null);
   const [customDistEnd, setCustomDistEnd] = useState<string | null>(null);
   const [profileFilter, setProfileFilter] = useState("all");
+
+  // Restore flowMode, distMode, and profileFilter on refresh
+  useEffect(() => {
+    try {
+      const savedFlow = localStorage.getItem("investowl_brokerflow_flow_mode");
+      if (savedFlow) setFlowMode(savedFlow);
+      const savedDist = localStorage.getItem("investowl_brokerflow_dist_mode");
+      if (savedDist) setDistMode(savedDist);
+      const savedProfile = localStorage.getItem("investowl_brokerflow_profile_filter");
+      if (savedProfile) setProfileFilter(savedProfile);
+    } catch {}
+  }, []);
+
+  const handleSetFlowMode = (m: string) => {
+    setFlowMode(m);
+    try {
+      localStorage.setItem("investowl_brokerflow_flow_mode", m);
+    } catch {}
+  };
+
+  const handleSetDistMode = (m: string) => {
+    setDistMode(m);
+    try {
+      localStorage.setItem("investowl_brokerflow_dist_mode", m);
+    } catch {}
+  };
+
+  const handleSetProfileFilter = (p: string) => {
+    setProfileFilter(p);
+    try {
+      localStorage.setItem("investowl_brokerflow_profile_filter", p);
+    } catch {}
+  };
 
   const defaultDistEnd = analysisDate;
   const defaultDistStart = React.useMemo(() => {
@@ -147,7 +180,7 @@ export default function BrokerFlowTab({ ticker, analysisDate, windowDays }: { ti
 
         <div className="bg-[var(--md-sys-color-surface-container-low)] border border-[var(--md-sys-color-outline-variant)] p-4 sm:p-5 rounded-[24px] shadow-sm">
             <label className="block text-[10px] font-extrabold text-[var(--md-sys-color-on-surface-variant)] uppercase tracking-widest mb-2.5">Flow mode</label>
-            <select className="w-full md:w-72 bg-[var(--md-sys-color-surface-container-high)] border border-[var(--md-sys-color-outline-variant)] rounded-full px-4 py-2.5 text-sm font-bold text-[var(--md-sys-color-on-surface)] outline-none focus:border-[var(--md-sys-color-primary)] shadow-sm cursor-pointer" value={flowMode} onChange={(e) => setFlowMode(e.target.value)}>
+            <select className="w-full md:w-72 bg-[var(--md-sys-color-surface-container-high)] border border-[var(--md-sys-color-outline-variant)] rounded-full px-4 py-2.5 text-sm font-bold text-[var(--md-sys-color-on-surface)] outline-none focus:border-[var(--md-sys-color-primary)] shadow-sm cursor-pointer" value={flowMode} onChange={(e) => handleSetFlowMode(e.target.value)}>
                 <option value="Cumulative">Cumulative</option>
                 <option value="Daily">Daily</option>
             </select>
@@ -223,7 +256,7 @@ export default function BrokerFlowTab({ ticker, analysisDate, windowDays }: { ti
       {/* ====== PROFILE DETAIL ====== */}
       <div className="bg-[var(--md-sys-color-surface-container-low)] border border-[var(--md-sys-color-outline-variant)] rounded-[28px] p-5 sm:p-6 shadow-sm transition-colors duration-300">
         <label className="block text-[10px] font-extrabold text-[var(--md-sys-color-on-surface-variant)] uppercase tracking-widest mb-2.5">Profile detail filter</label>
-        <select className="w-full md:w-72 bg-[var(--md-sys-color-surface-container-high)] border border-[var(--md-sys-color-outline-variant)] rounded-full px-4 py-2.5 text-sm font-bold text-[var(--md-sys-color-on-surface)] outline-none focus:border-[var(--md-sys-color-primary)] shadow-sm cursor-pointer mb-5" value={profileFilter} onChange={(e) => setProfileFilter(e.target.value)}>
+        <select className="w-full md:w-72 bg-[var(--md-sys-color-surface-container-high)] border border-[var(--md-sys-color-outline-variant)] rounded-full px-4 py-2.5 text-sm font-bold text-[var(--md-sys-color-on-surface)] outline-none focus:border-[var(--md-sys-color-primary)] shadow-sm cursor-pointer mb-5" value={profileFilter} onChange={(e) => handleSetProfileFilter(e.target.value)}>
             {PROFILE_OPTIONS.map((p) => <option key={p.key} value={p.key}>{p.label}</option>)}
         </select>
         
@@ -273,7 +306,7 @@ export default function BrokerFlowTab({ ticker, analysisDate, windowDays }: { ti
         <div className="flex flex-col md:flex-row gap-5 mb-5">
             <div className="flex-1">
                 <label className="block text-[10px] font-extrabold text-[var(--md-sys-color-on-surface-variant)] uppercase tracking-widest mb-2.5">Distribution mode</label>
-                <select className="w-full bg-[var(--md-sys-color-surface-container-high)] border border-[var(--md-sys-color-outline-variant)] rounded-full px-4 py-2.5 text-sm font-bold text-[var(--md-sys-color-on-surface)] outline-none focus:border-[var(--md-sys-color-primary)] shadow-sm cursor-pointer" value={distMode} onChange={(e) => setDistMode(e.target.value)}>
+                <select className="w-full bg-[var(--md-sys-color-surface-container-high)] border border-[var(--md-sys-color-outline-variant)] rounded-full px-4 py-2.5 text-sm font-bold text-[var(--md-sys-color-on-surface)] outline-none focus:border-[var(--md-sys-color-primary)] shadow-sm cursor-pointer" value={distMode} onChange={(e) => handleSetDistMode(e.target.value)}>
                     <option value="Single day">Single day</option>
                     <option value="Date range">Date range</option>
                 </select>

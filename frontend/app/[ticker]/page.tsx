@@ -70,6 +70,41 @@ export default function TickerPage() {
 
   const [activeTab, setActiveTab] = useState("Overview");
 
+  // Restore active tab from URL or localStorage on refresh
+  useEffect(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const urlTab = params.get("tab");
+      const savedTab = localStorage.getItem("investowl_ticker_active_tab");
+      
+      const validTabIds = TABS.map((t) => t.id);
+      let target: string | undefined;
+      if (urlTab) {
+        target = validTabIds.find(
+          (id) =>
+            id.toLowerCase() === urlTab.toLowerCase() ||
+            id.toLowerCase().replace(/\s+/g, "-") === urlTab.toLowerCase()
+        );
+      }
+      if (!target && savedTab) {
+        target = validTabIds.find((id) => id === savedTab);
+      }
+      if (target && target !== activeTab) {
+        setActiveTab(target);
+      }
+    } catch {}
+  }, []);
+
+  const handleTabChange = (tabId: string) => {
+    setActiveTab(tabId);
+    try {
+      localStorage.setItem("investowl_ticker_active_tab", tabId);
+      const url = new URL(window.location.href);
+      url.searchParams.set("tab", tabId.toLowerCase().replace(/\s+/g, "-"));
+      window.history.replaceState(null, "", url.toString());
+    } catch {}
+  };
+
   useEffect(() => {
     if (tickerFromUrl && tickerFromUrl !== activeTicker) {
       setActiveTicker(tickerFromUrl);
@@ -364,7 +399,7 @@ export default function TickerPage() {
             return (
               <button
                 key={tab.id}
-                onClick={() => setActiveTab(tab.id)}
+                onClick={() => handleTabChange(tab.id)}
                 className={`flex items-center gap-2 px-4 py-2 text-xs font-bold rounded-lg transition-all cursor-pointer shadow-2xs whitespace-nowrap ${
                   isActive
                     ? "bg-[var(--md-sys-color-primary)] text-[var(--md-sys-color-on-primary)] shadow-sm"

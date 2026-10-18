@@ -87,6 +87,25 @@ export default function DailyAlgoSignalsTab() {
   const [selectedMlLabel, setSelectedMlLabel] = useState("ALL");
   const [minComposite, setMinComposite] = useState(0);
 
+  React.useEffect(() => {
+    try {
+      const savedPhase = localStorage.getItem("investowl_algo_phase");
+      if (savedPhase) setSelectedPhase(savedPhase);
+      const savedLabel = localStorage.getItem("investowl_algo_label");
+      if (savedLabel) setSelectedMlLabel(savedLabel);
+    } catch {}
+  }, []);
+
+  const handlePhaseChange = (phase: string) => {
+    setSelectedPhase(phase);
+    try { localStorage.setItem("investowl_algo_phase", phase); } catch {}
+  };
+
+  const handleLabelChange = (label: string) => {
+    setSelectedMlLabel(label);
+    try { localStorage.setItem("investowl_algo_label", label); } catch {}
+  };
+
   // 1. Fetch Active Open Setups (TP, SL, R:R)
   const { data: activeData, isLoading: activeLoading, error: activeError } = useSWR(
     "/api/signal/active?limit=30",
@@ -345,7 +364,7 @@ export default function DailyAlgoSignalsTab() {
               {["ALL", "A", "B", "C", "D", "E", "UNKNOWN"].map((phase) => (
                 <button
                   key={phase}
-                  onClick={() => setSelectedPhase(phase)}
+                  onClick={() => handlePhaseChange(phase)}
                   className={`px-2 py-0.5 rounded-lg text-xs transition-all whitespace-nowrap ${
                     selectedPhase === phase
                       ? "bg-[var(--md-sys-color-primary)] text-[var(--md-sys-color-on-primary)] shadow-2xs font-bold"
@@ -360,7 +379,7 @@ export default function DailyAlgoSignalsTab() {
             {/* Label Filter */}
             <select
               value={selectedMlLabel}
-              onChange={(e) => setSelectedMlLabel(e.target.value)}
+              onChange={(e) => handleLabelChange(e.target.value)}
               className="py-1.5 px-2.5 text-xs rounded-xl bg-[var(--md-sys-color-surface-container-high)] border border-[var(--md-sys-color-outline-variant)] text-[var(--md-sys-color-on-surface)] focus:outline-none cursor-pointer"
             >
               <option value="ALL">Semua Label</option>

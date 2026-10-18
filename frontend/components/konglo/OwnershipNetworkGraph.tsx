@@ -68,6 +68,52 @@ export default function OwnershipNetworkGraph() {
   const [viewMode, setViewMode] = useState<"hierarchy" | "graph">("hierarchy");
   const [onlyControlling, setOnlyControlling] = useState<boolean>(false);
 
+  // Restore group, viewMode, onlyControlling, and minPct from localStorage
+  useEffect(() => {
+    try {
+      const savedGroup = localStorage.getItem("investowl_konglo_selected_group");
+      if (savedGroup) {
+        setSelectedGroup(savedGroup);
+      }
+      const savedMode = localStorage.getItem("investowl_konglo_view_mode");
+      if (savedMode === "hierarchy" || savedMode === "graph") {
+        setViewMode(savedMode);
+      }
+      const savedCtrl = localStorage.getItem("investowl_konglo_only_controlling");
+      if (savedCtrl !== null) {
+        setOnlyControlling(savedCtrl === "true");
+      }
+      const savedPct = localStorage.getItem("investowl_konglo_min_pct");
+      if (savedPct && !isNaN(Number(savedPct))) {
+        setMinPct(Number(savedPct));
+      }
+    } catch {}
+  }, []);
+
+  const handleSetViewMode = (mode: "hierarchy" | "graph") => {
+    setViewMode(mode);
+    try {
+      localStorage.setItem("investowl_konglo_view_mode", mode);
+    } catch {}
+  };
+
+  const handleToggleOnlyControlling = () => {
+    setOnlyControlling((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem("investowl_konglo_only_controlling", String(next));
+      } catch {}
+      return next;
+    });
+  };
+
+  const handleSetMinPct = (p: number) => {
+    setMinPct(p);
+    try {
+      localStorage.setItem("investowl_konglo_min_pct", String(p));
+    } catch {}
+  };
+
   // Autocomplete search states
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [debouncedQuery, setDebouncedQuery] = useState<string>("");
@@ -206,6 +252,9 @@ export default function OwnershipNetworkGraph() {
   const handleSelectGroup = (groupId: string) => {
     setActiveTickerParam(null);
     setSelectedGroup(groupId);
+    try {
+      localStorage.setItem("investowl_konglo_selected_group", groupId);
+    } catch {}
     setSelectedNode(null);
     setSearchQuery("");
     setIsOpen(false);
@@ -822,7 +871,7 @@ export default function OwnershipNetworkGraph() {
           {/* TOGGLE MODE TAMPILAN: HIERARKI POHON vs GRAF INTERAKTIF */}
           <div className="flex items-center gap-1 bg-[var(--md-sys-color-surface-container-high)] border border-[var(--md-sys-color-outline-variant)] p-1 rounded-xl">
             <button
-              onClick={() => setViewMode("hierarchy")}
+              onClick={() => handleSetViewMode("hierarchy")}
               className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
                 viewMode === "hierarchy"
                   ? "bg-[var(--md-sys-color-primary)] text-[var(--md-sys-color-on-primary)] shadow-xs font-bold"
@@ -833,7 +882,7 @@ export default function OwnershipNetworkGraph() {
               <span>Struktur Alur Hierarki (Pohon)</span>
             </button>
             <button
-              onClick={() => setViewMode("graph")}
+              onClick={() => handleSetViewMode("graph")}
               className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
                 viewMode === "graph"
                   ? "bg-[var(--md-sys-color-primary)] text-[var(--md-sys-color-on-primary)] shadow-xs font-bold"
@@ -849,7 +898,7 @@ export default function OwnershipNetworkGraph() {
           <div className="flex flex-wrap items-center gap-3">
             {/* Filter Pengendali Saja */}
             <button
-              onClick={() => setOnlyControlling(!onlyControlling)}
+              onClick={handleToggleOnlyControlling}
               className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-semibold border transition-all cursor-pointer ${
                 onlyControlling
                   ? "bg-purple-500/15 text-purple-700 dark:text-purple-400 border-purple-500/40 font-bold"
@@ -869,7 +918,7 @@ export default function OwnershipNetworkGraph() {
                 {[0.5, 1.0, 5.0, 10.0].map((p) => (
                   <button
                     key={p}
-                    onClick={() => setMinPct(p)}
+                    onClick={() => handleSetMinPct(p)}
                     className={`px-2 py-0.5 rounded transition-all ${
                       minPct === p
                         ? "bg-[var(--md-sys-color-primary)] text-[var(--md-sys-color-on-primary)] font-bold shadow-2xs"

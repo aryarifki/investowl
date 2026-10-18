@@ -1,12 +1,41 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
 import { Icon } from "@iconify/react";
 import OwnershipNetworkGraph from "@/components/konglo/OwnershipNetworkGraph";
 import ShareholderMatrix from "@/components/konglo/ShareholderMatrix";
 
+const KONGLO_TAB_STORAGE_KEY = "investowl_konglo_active_tab";
+
 export default function KongloPage() {
   const [activeTab, setActiveTab] = useState<"network" | "matrix">("network");
+
+  useEffect(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const urlTab = params.get("tab");
+      const savedTab = localStorage.getItem(KONGLO_TAB_STORAGE_KEY);
+      const targetTab = (urlTab === "network" || urlTab === "matrix")
+        ? urlTab
+        : (savedTab === "network" || savedTab === "matrix")
+          ? savedTab
+          : "network";
+
+      if (targetTab !== activeTab) {
+        setActiveTab(targetTab);
+      }
+    } catch {}
+  }, []);
+
+  const handleTabChange = (tab: "network" | "matrix") => {
+    setActiveTab(tab);
+    try {
+      localStorage.setItem(KONGLO_TAB_STORAGE_KEY, tab);
+      const url = new URL(window.location.href);
+      url.searchParams.set("tab", tab);
+      window.history.replaceState(null, "", url.toString());
+    } catch {}
+  };
 
   return (
     <main className="min-h-screen bg-[var(--md-sys-color-surface)] text-[var(--md-sys-color-on-surface)] p-4 md:p-6 transition-colors duration-300 pb-24">
@@ -33,7 +62,7 @@ export default function KongloPage() {
             {/* TAB TOGGLE: PETA JEJARING vs MATRIKS TABEL */}
             <div className="flex items-center p-1 rounded-xl bg-[var(--md-sys-color-surface-container-high)] border border-[var(--md-sys-color-outline-variant)] self-start sm:self-auto text-xs font-semibold">
               <button
-                onClick={() => setActiveTab("network")}
+                onClick={() => handleTabChange("network")}
                 className={`flex items-center gap-2 px-3.5 py-1.5 rounded-lg transition-all cursor-pointer ${
                   activeTab === "network"
                     ? "bg-[var(--md-sys-color-primary)] text-[var(--md-sys-color-on-primary)] shadow-xs font-bold"
@@ -44,7 +73,7 @@ export default function KongloPage() {
                 <span>Peta Jejaring Graf</span>
               </button>
               <button
-                onClick={() => setActiveTab("matrix")}
+                onClick={() => handleTabChange("matrix")}
                 className={`flex items-center gap-2 px-3.5 py-1.5 rounded-lg transition-all cursor-pointer ${
                   activeTab === "matrix"
                     ? "bg-[var(--md-sys-color-primary)] text-[var(--md-sys-color-on-primary)] shadow-xs font-bold"

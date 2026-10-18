@@ -1,12 +1,41 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
 import { Icon } from "@iconify/react";
 import ForeignFlowDeepDiveTab from "@/components/foreign/ForeignFlowDeepDiveTab";
 import SectorRotationDashboard from "@/components/foreign/SectorRotationDashboard";
 
+const FOREIGN_TAB_STORAGE_KEY = "investowl_foreign_active_tab";
+
 export default function ForeignPage() {
   const [activeTab, setActiveTab] = useState<"deepdive" | "sectors">("deepdive");
+
+  useEffect(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const urlTab = params.get("tab");
+      const savedTab = localStorage.getItem(FOREIGN_TAB_STORAGE_KEY);
+      const targetTab = (urlTab === "deepdive" || urlTab === "sectors") 
+        ? urlTab 
+        : (savedTab === "deepdive" || savedTab === "sectors") 
+          ? savedTab 
+          : "deepdive";
+      
+      if (targetTab !== activeTab) {
+        setActiveTab(targetTab);
+      }
+    } catch {}
+  }, []);
+
+  const handleTabChange = (tab: "deepdive" | "sectors") => {
+    setActiveTab(tab);
+    try {
+      localStorage.setItem(FOREIGN_TAB_STORAGE_KEY, tab);
+      const url = new URL(window.location.href);
+      url.searchParams.set("tab", tab);
+      window.history.replaceState(null, "", url.toString());
+    } catch {}
+  };
 
   return (
     <main className="min-h-screen bg-[var(--md-sys-color-surface)] text-[var(--md-sys-color-on-surface)] p-4 md:p-6 transition-colors duration-300 pb-24">
@@ -26,7 +55,7 @@ export default function ForeignPage() {
             {/* TAB TOGGLE: DEEP DIVE SAHAM (UTAMA) vs ROTASI SEKTOR */}
             <div className="flex items-center p-1 rounded-xl bg-[var(--md-sys-color-surface-container-high)] border border-[var(--md-sys-color-outline-variant)] self-start sm:self-auto text-xs font-semibold">
               <button
-                onClick={() => setActiveTab("deepdive")}
+                onClick={() => handleTabChange("deepdive")}
                 className={`flex items-center gap-2 px-3.5 py-1.5 rounded-lg transition-all ${
                   activeTab === "deepdive"
                     ? "bg-[var(--md-sys-color-primary)] text-[var(--md-sys-color-on-primary)] shadow-xs"
@@ -37,7 +66,7 @@ export default function ForeignPage() {
                 <span>Deep Dive Saham</span>
               </button>
               <button
-                onClick={() => setActiveTab("sectors")}
+                onClick={() => handleTabChange("sectors")}
                 className={`flex items-center gap-2 px-3.5 py-1.5 rounded-lg transition-all ${
                   activeTab === "sectors"
                     ? "bg-[var(--md-sys-color-primary)] text-[var(--md-sys-color-on-primary)] shadow-xs"

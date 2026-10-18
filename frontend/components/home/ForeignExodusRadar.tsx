@@ -46,6 +46,23 @@ interface RadarData {
 export default function ForeignExodusRadar() {
   const [isExpanded, setIsExpanded] = useState<boolean>(false);
 
+  React.useEffect(() => {
+    try {
+      const saved = localStorage.getItem("investowl_radar_expanded");
+      if (saved === "true") setIsExpanded(true);
+    } catch {}
+  }, []);
+
+  const toggleExpanded = () => {
+    setIsExpanded((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem("investowl_radar_expanded", String(next));
+      } catch {}
+      return next;
+    });
+  };
+
   const { data, error, isLoading } = useSWR<RadarData>(
     "/api/forensic/foreign-exodus",
     fetcher,
@@ -499,7 +516,7 @@ export default function ForeignExodusRadar() {
       {/* ====== BOTTOM NAVIGATION: DETAIL RADAR TOGGLE (DI BAGIAN PALING BAWAH CARD) ====== */}
       <div className="mt-4 pt-3 border-t border-[var(--md-sys-color-outline-variant)]/40 flex justify-center">
         <button
-          onClick={() => setIsExpanded(!isExpanded)}
+          onClick={toggleExpanded}
           className="inline-flex items-center justify-center gap-2 text-xs font-mono font-bold text-[var(--md-sys-color-on-surface-variant)] hover:text-[var(--md-sys-color-primary)] transition-all cursor-pointer select-none py-1.5 px-4 rounded-full hover:bg-[var(--md-sys-color-surface-container-high)]/60 active:scale-95 group"
           aria-expanded={isExpanded}
           title={isExpanded ? "Tutup detail radar" : "Buka grafik dan detail arus asing"}

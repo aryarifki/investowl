@@ -56,6 +56,24 @@ export default function ShareholderMatrix() {
   const [selectedEntity, setSelectedEntity] = useState<string | null>(null);
   const [selectedEntityData, setSelectedEntityData] = useState<CrossHoldingEntity | null>(null);
 
+  // Restore selected ticker on mount
+  useEffect(() => {
+    try {
+      const urlParams = new URLSearchParams(window.location.search);
+      const urlTicker = urlParams.get("ticker");
+      const savedTicker = localStorage.getItem("investowl_shareholder_matrix_ticker");
+      if (urlTicker) {
+        setSelectedTicker(urlTicker.toUpperCase());
+        setSelectedEntity(null);
+        setSelectedEntityData(null);
+      } else if (savedTicker) {
+        setSelectedTicker(savedTicker);
+        setSelectedEntity(null);
+        setSelectedEntityData(null);
+      }
+    } catch {}
+  }, []);
+
   // Debounce search query 200ms
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -138,6 +156,12 @@ export default function ShareholderMatrix() {
     const clean = ticker.trim().toUpperCase().replace(".JK", "");
     if (!clean) return;
     setSelectedTicker(clean);
+    try {
+      localStorage.setItem("investowl_shareholder_matrix_ticker", clean);
+      const url = new URL(window.location.href);
+      url.searchParams.set("ticker", clean);
+      window.history.replaceState(null, "", url.toString());
+    } catch {}
     setSelectedEntity(null);
     setSelectedEntityData(null);
     setSearchQuery("");

@@ -21,13 +21,24 @@ function WhalesContent() {
   const [activeTab, setActiveTab] = useState<TabId>("whales");
 
   useEffect(() => {
-    if (tabParam && ["whales", "nyangkut"].includes(tabParam)) {
-      setActiveTab(tabParam);
-    }
-  }, [tabParam]);
+    try {
+      const savedTab = localStorage.getItem("investowl_whales_active_tab") as TabId | null;
+      if (tabParam && ["whales", "nyangkut"].includes(tabParam)) {
+        setActiveTab(tabParam);
+      } else if (savedTab && ["whales", "nyangkut"].includes(savedTab)) {
+        setActiveTab(savedTab);
+        const params = new URLSearchParams(window.location.search);
+        params.set("tab", savedTab);
+        router.replace(`/whales?${params.toString()}`, { scroll: false });
+      }
+    } catch {}
+  }, [tabParam, router]);
 
   const handleTabChange = (id: TabId) => {
     setActiveTab(id);
+    try {
+      localStorage.setItem("investowl_whales_active_tab", id);
+    } catch {}
     const params = new URLSearchParams(window.location.search);
     params.set("tab", id);
     router.replace(`/whales?${params.toString()}`, { scroll: false });

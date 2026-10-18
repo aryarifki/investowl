@@ -23,13 +23,24 @@ function SignalContent() {
   const [activeTab, setActiveTab] = useState<TabId>("algo");
 
   useEffect(() => {
-    if (tabParam && ["algo", "confluence", "backtest"].includes(tabParam)) {
-      setActiveTab(tabParam);
-    }
-  }, [tabParam]);
+    try {
+      const savedTab = localStorage.getItem("investowl_signal_active_tab") as TabId | null;
+      if (tabParam && ["algo", "confluence", "backtest"].includes(tabParam)) {
+        setActiveTab(tabParam);
+      } else if (savedTab && ["algo", "confluence", "backtest"].includes(savedTab)) {
+        setActiveTab(savedTab);
+        const params = new URLSearchParams(window.location.search);
+        params.set("tab", savedTab);
+        router.replace(`/signal?${params.toString()}`, { scroll: false });
+      }
+    } catch {}
+  }, [tabParam, router]);
 
   const handleTabChange = (id: TabId) => {
     setActiveTab(id);
+    try {
+      localStorage.setItem("investowl_signal_active_tab", id);
+    } catch {}
     const params = new URLSearchParams(window.location.search);
     params.set("tab", id);
     router.replace(`/signal?${params.toString()}`, { scroll: false });

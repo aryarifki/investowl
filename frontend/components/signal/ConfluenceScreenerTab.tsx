@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useMemo } from "react";
+import React, { useState, useMemo, useEffect } from "react";
 import Link from "next/link";
 import useSWR from "swr";
 import { Icon } from "@iconify/react";
@@ -44,6 +44,44 @@ export default function ConfluenceScreenerTab() {
   const [search, setSearch] = useState("");
   const [sortBy, setSortBy] = useState<"conviction" | "distance" | "foreign" | "gorengan">("conviction");
   const [sortAsc, setSortAsc] = useState(false);
+
+  useEffect(() => {
+    try {
+      const savedUniv = localStorage.getItem("investowl_confluence_universe");
+      if (savedUniv) setUniverse(savedUniv);
+      const savedDays = localStorage.getItem("investowl_confluence_window");
+      if (savedDays) setWindowDays(Number(savedDays));
+      const savedTag = localStorage.getItem("investowl_confluence_tag");
+      if (savedTag) setSelectedTag(savedTag);
+      const savedSig = localStorage.getItem("investowl_confluence_signal");
+      if (savedSig) setSelectedSignal(savedSig);
+      const savedLiq = localStorage.getItem("investowl_confluence_min_liq");
+      if (savedLiq) setMinLiq(Number(savedLiq));
+      const savedSort = localStorage.getItem("investowl_confluence_sort");
+      if (savedSort) setSortBy(savedSort as any);
+    } catch {}
+  }, []);
+
+  const handleUniverseChange = (val: string) => {
+    setUniverse(val);
+    try { localStorage.setItem("investowl_confluence_universe", val); } catch {}
+  };
+  const handleWindowDaysChange = (val: number) => {
+    setWindowDays(val);
+    try { localStorage.setItem("investowl_confluence_window", String(val)); } catch {}
+  };
+  const handleTagChange = (val: string) => {
+    setSelectedTag(val);
+    try { localStorage.setItem("investowl_confluence_tag", val); } catch {}
+  };
+  const handleSignalChange = (val: string) => {
+    setSelectedSignal(val);
+    try { localStorage.setItem("investowl_confluence_signal", val); } catch {}
+  };
+  const handleMinLiqChange = (val: number) => {
+    setMinLiq(val);
+    try { localStorage.setItem("investowl_confluence_min_liq", String(val)); } catch {}
+  };
 
   const endpoint = `/api/signal/confluence-screener?universe_mode=${universe}&window_days=${windowDays}`;
   const { data, error, isLoading, isValidating } = useSWR(endpoint, fetcher, {
@@ -98,6 +136,7 @@ export default function ConfluenceScreenerTab() {
     } else {
       setSortBy(col);
       setSortAsc(false);
+      try { localStorage.setItem("investowl_confluence_sort", col); } catch {}
     }
   };
 
@@ -149,7 +188,7 @@ export default function ConfluenceScreenerTab() {
               return (
                 <button
                   key={t.id}
-                  onClick={() => setSelectedTag(t.id)}
+                  onClick={() => handleTagChange(t.id)}
                   className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold border transition-all cursor-pointer ${
                     active
                       ? "bg-[var(--md-sys-color-primary)] text-[var(--md-sys-color-on-primary)] border-[var(--md-sys-color-primary)] shadow-2xs font-bold"
@@ -171,7 +210,7 @@ export default function ConfluenceScreenerTab() {
             <span className="text-[11px] text-[var(--md-sys-color-on-surface-variant)] font-medium">Universe:</span>
             <select
               value={universe}
-              onChange={(e) => setUniverse(e.target.value)}
+              onChange={(e) => handleUniverseChange(e.target.value)}
               className="py-1.5 px-2.5 text-xs rounded-xl bg-[var(--md-sys-color-surface-container-high)] border border-[var(--md-sys-color-outline-variant)] text-[var(--md-sys-color-on-surface)] focus:outline-none cursor-pointer font-semibold"
             >
               <option value="lq45">LQ45 (45 Liquid)</option>
@@ -188,7 +227,7 @@ export default function ConfluenceScreenerTab() {
               {[5, 10, 20, 30, 60].map((w) => (
                 <button
                   key={w}
-                  onClick={() => setWindowDays(w)}
+                  onClick={() => handleWindowDaysChange(w)}
                   className={`px-2 py-0.5 rounded-lg text-xs transition-all ${
                     windowDays === w
                       ? "bg-[var(--md-sys-color-primary)] text-[var(--md-sys-color-on-primary)] shadow-2xs font-bold"
@@ -206,7 +245,7 @@ export default function ConfluenceScreenerTab() {
             <span className="text-[11px] text-[var(--md-sys-color-on-surface-variant)] font-medium">Sinyal:</span>
             <select
               value={selectedSignal}
-              onChange={(e) => setSelectedSignal(e.target.value)}
+              onChange={(e) => handleSignalChange(e.target.value)}
               className="py-1.5 px-2.5 text-xs rounded-xl bg-[var(--md-sys-color-surface-container-high)] border border-[var(--md-sys-color-outline-variant)] text-[var(--md-sys-color-on-surface)] focus:outline-none cursor-pointer"
             >
               <option value="ALL">Semua Sinyal</option>
@@ -222,7 +261,7 @@ export default function ConfluenceScreenerTab() {
             <span className="text-[11px] text-[var(--md-sys-color-on-surface-variant)] font-medium">Likuiditas:</span>
             <select
               value={minLiq}
-              onChange={(e) => setMinLiq(Number(e.target.value))}
+              onChange={(e) => handleMinLiqChange(Number(e.target.value))}
               className="py-1.5 px-2.5 text-xs rounded-xl bg-[var(--md-sys-color-surface-container-high)] border border-[var(--md-sys-color-outline-variant)] text-[var(--md-sys-color-on-surface)] focus:outline-none cursor-pointer font-semibold"
             >
               <option value={0}>Semua Likuiditas</option>

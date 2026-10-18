@@ -481,6 +481,36 @@ export default function NyangkutDashboardTab() {
   const searchContainerRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
 
+  // Restore ticker & tab from localStorage on mount
+  useEffect(() => {
+    try {
+      const savedTicker = localStorage.getItem("investowl_nyangkut_ticker");
+      if (savedTicker) {
+        setSelectedTicker(savedTicker);
+      }
+      const savedTab = localStorage.getItem("investowl_nyangkut_subtab");
+      if (savedTab === "detail" || savedTab === "leaderboard") {
+        setActiveTab(savedTab);
+      }
+    } catch {}
+  }, []);
+
+  const updateSelectedTicker = (ticker: string) => {
+    const clean = ticker.trim().toUpperCase();
+    if (!clean) return;
+    setSelectedTicker(clean);
+    try {
+      localStorage.setItem("investowl_nyangkut_ticker", clean);
+    } catch {}
+  };
+
+  const updateActiveTab = (tab: "detail" | "leaderboard") => {
+    setActiveTab(tab);
+    try {
+      localStorage.setItem("investowl_nyangkut_subtab", tab);
+    } catch {}
+  };
+
   // Debounce input pencarian 150ms agar responsif dan hemat request
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -523,7 +553,7 @@ export default function NyangkutDashboardTab() {
   function handleSearchKeyDown(e: React.KeyboardEvent<HTMLInputElement>) {
     if (!isSearchOpen || predictions.length === 0) {
       if (e.key === "Enter" && searchQuery.trim()) {
-        setSelectedTicker(searchQuery.trim().toUpperCase());
+        updateSelectedTicker(searchQuery.trim().toUpperCase());
         setIsSearchOpen(false);
         setSearchQuery("");
       }
@@ -540,11 +570,11 @@ export default function NyangkutDashboardTab() {
       e.preventDefault();
       const selected = predictions[highlightedIndex];
       if (selected) {
-        setSelectedTicker(selected.ticker);
+        updateSelectedTicker(selected.ticker);
         setIsSearchOpen(false);
         setSearchQuery("");
       } else if (searchQuery.trim()) {
-        setSelectedTicker(searchQuery.trim().toUpperCase());
+        updateSelectedTicker(searchQuery.trim().toUpperCase());
         setIsSearchOpen(false);
         setSearchQuery("");
       }
@@ -680,7 +710,7 @@ export default function NyangkutDashboardTab() {
             <div className="flex flex-wrap items-center gap-2.5">
               <div className="flex items-center p-1 rounded-xl bg-[var(--md-sys-color-surface-container-high)] border border-[var(--md-sys-color-outline-variant)] text-xs font-semibold">
                 <button
-                  onClick={() => setActiveTab("detail")}
+                  onClick={() => updateActiveTab("detail")}
                   className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg transition-all ${
                     activeTab === "detail"
                       ? "bg-[var(--md-sys-color-primary)] text-[var(--md-sys-color-on-primary)] shadow-xs font-bold"
@@ -691,7 +721,7 @@ export default function NyangkutDashboardTab() {
                   <span>Emiten Tracker</span>
                 </button>
                 <button
-                  onClick={() => setActiveTab("leaderboard")}
+                  onClick={() => updateActiveTab("leaderboard")}
                   className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg transition-all ${
                     activeTab === "leaderboard"
                       ? "bg-[var(--md-sys-color-primary)] text-[var(--md-sys-color-on-primary)] shadow-xs font-bold"
@@ -787,7 +817,7 @@ export default function NyangkutDashboardTab() {
                             <button
                               key={item.ticker}
                               onClick={() => {
-                                setSelectedTicker(item.ticker);
+                                updateSelectedTicker(item.ticker);
                                 setIsSearchOpen(false);
                                 setSearchQuery("");
                               }}
@@ -855,7 +885,7 @@ export default function NyangkutDashboardTab() {
                   <button
                     key={t}
                     onClick={() => {
-                      setSelectedTicker(t);
+                      updateSelectedTicker(t);
                       setIsSearchOpen(false);
                       setSearchQuery("");
                     }}
@@ -1352,8 +1382,8 @@ export default function NyangkutDashboardTab() {
                       <td className="py-3.5 px-3 text-center font-sans">
                         <button
                           onClick={() => {
-                            setSelectedTicker(item.ticker);
-                            setActiveTab("detail");
+                            updateSelectedTicker(item.ticker);
+                            updateActiveTab("detail");
                           }}
                           className="px-2.5 py-1 rounded-lg bg-[var(--md-sys-color-primary-container)] text-[var(--md-sys-color-on-primary-container)] text-[11px] font-bold hover:brightness-110 transition-all cursor-pointer"
                         >

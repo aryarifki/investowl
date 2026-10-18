@@ -86,6 +86,10 @@ interface SectorHistoryResponse {
   culprit_brokers: BrokerMover[];
 }
 
+const SECTOR_STORAGE_KEY = "investowl_sector_rotation_selected";
+const TIMEFRAME_STORAGE_KEY = "investowl_sector_rotation_timeframe";
+const QUADRANT_STORAGE_KEY = "investowl_sector_rotation_quadrant";
+
 export default function SectorRotationDashboard() {
   const [timeframe, setTimeframe] = useState<"1d" | "5d" | "20d">("1d");
   const [selectedQuadrant, setSelectedQuadrant] = useState<string>("all");
@@ -93,6 +97,61 @@ export default function SectorRotationDashboard() {
   const [isRefreshing, setIsRefreshing] = useState(false);
 
   const radarDetailRef = useRef<HTMLDivElement>(null);
+
+  // Restore state from URL search params or localStorage on mount
+  useEffect(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const urlSector = params.get("sector");
+      const savedSector = localStorage.getItem(SECTOR_STORAGE_KEY);
+      if (urlSector) {
+        setSelectedSector(urlSector);
+      } else if (savedSector !== null && savedSector !== "") {
+        setSelectedSector(savedSector);
+      }
+
+      const savedTf = localStorage.getItem(TIMEFRAME_STORAGE_KEY);
+      if (savedTf === "1d" || savedTf === "5d" || savedTf === "20d") {
+        setTimeframe(savedTf);
+      }
+
+      const savedQ = localStorage.getItem(QUADRANT_STORAGE_KEY);
+      if (savedQ) {
+        setSelectedQuadrant(savedQ);
+      }
+    } catch {}
+  }, []);
+
+  const handleSelectSector = (sec: string | null) => {
+    setSelectedSector(sec);
+    try {
+      if (sec) {
+        localStorage.setItem(SECTOR_STORAGE_KEY, sec);
+        const url = new URL(window.location.href);
+        url.searchParams.set("sector", sec);
+        window.history.replaceState(null, "", url.toString());
+      } else {
+        localStorage.removeItem(SECTOR_STORAGE_KEY);
+        const url = new URL(window.location.href);
+        url.searchParams.delete("sector");
+        window.history.replaceState(null, "", url.toString());
+      }
+    } catch {}
+  };
+
+  const handleTimeframeChange = (tf: "1d" | "5d" | "20d") => {
+    setTimeframe(tf);
+    try {
+      localStorage.setItem(TIMEFRAME_STORAGE_KEY, tf);
+    } catch {}
+  };
+
+  const handleQuadrantChange = (q: string) => {
+    setSelectedQuadrant(q);
+    try {
+      localStorage.setItem(QUADRANT_STORAGE_KEY, q);
+    } catch {}
+  };
 
   const { data, isLoading, error, mutate } = useSWR<SectorSummaryResponse>(
     "/api/foreign-flow/sectors/summary",
@@ -516,7 +575,7 @@ export default function SectorRotationDashboard() {
         {/* Quadrant Quick Filter Pills */}
         <div className="flex gap-1.5 overflow-x-auto pb-1 no-scrollbar text-xs font-medium">
           <button
-            onClick={() => setSelectedQuadrant("all")}
+            onClick={() => handleQuadrantChange("all")}
             className={`px-3 py-1.5 rounded-full shrink-0 transition-all cursor-pointer ${
               selectedQuadrant === "all"
                 ? "bg-[var(--md-sys-color-primary)] text-[var(--md-sys-color-on-primary)] shadow-xs"
@@ -528,7 +587,7 @@ export default function SectorRotationDashboard() {
           {["Leading", "Improving", "Weakening", "Lagging"].map((q) => (
             <button
               key={q}
-              onClick={() => setSelectedQuadrant(q.toLowerCase())}
+              onClick={() => handleQuadrantChange(q.toLowerCase())}
               className={`px-3 py-1.5 rounded-full shrink-0 transition-all cursor-pointer ${
                 selectedQuadrant === q.toLowerCase()
                   ? "bg-[var(--md-sys-color-primary)] text-[var(--md-sys-color-on-primary)] shadow-xs"
@@ -543,7 +602,7 @@ export default function SectorRotationDashboard() {
         {/* Timeframe Selector */}
         <div className="flex items-center p-1 rounded-xl bg-[var(--md-sys-color-surface-container-high)] border border-[var(--md-sys-color-outline-variant)] self-start sm:self-auto text-xs font-semibold">
           <button
-            onClick={() => setTimeframe("1d")}
+            onClick={() => handleTimeframeChange("1d")}
             className={`px-3 py-1 rounded-lg transition-all cursor-pointer ${
               timeframe === "1d"
                 ? "bg-[var(--md-sys-color-primary)] text-[var(--md-sys-color-on-primary)] shadow-2xs"
@@ -553,7 +612,7 @@ export default function SectorRotationDashboard() {
             1 Hari
           </button>
           <button
-            onClick={() => setTimeframe("5d")}
+            onClick={() => handleTimeframeChange("5d")}
             className={`px-3 py-1 rounded-lg transition-all cursor-pointer ${
               timeframe === "5d"
                 ? "bg-[var(--md-sys-color-primary)] text-[var(--md-sys-color-on-primary)] shadow-2xs"
@@ -563,7 +622,7 @@ export default function SectorRotationDashboard() {
             5 Hari
           </button>
           <button
-            onClick={() => setTimeframe("20d")}
+            onClick={() => handleTimeframeChange("20d")}
             className={`px-3 py-1 rounded-lg transition-all cursor-pointer ${
               timeframe === "20d"
                 ? "bg-[var(--md-sys-color-primary)] text-[var(--md-sys-color-on-primary)] shadow-2xs"
@@ -607,7 +666,7 @@ export default function SectorRotationDashboard() {
               {/* CARD SEKTOR */}
               <div
                 onClick={() => {
-                  setSelectedSector(isSelected ? null : sector.code);
+                  handleSelectSector(isSelected ? null : sector.code);
                 }}
                 className={`p-4 rounded-2xl border transition-all cursor-pointer flex flex-col justify-between ${
                   isSelected
@@ -778,7 +837,7 @@ export default function SectorRotationDashboard() {
                         <span>Radar: {activeSectorDetail.foreign_state}</span>
                       </span>
                       <button
-                        onClick={() => setSelectedSector(null)}
+                        onClick={() => handleSelectSector(null)}
                         className="text-xs text-[var(--md-sys-color-on-surface-variant)] hover:text-[var(--md-sys-color-on-surface)] p-1 rounded-lg hover:bg-[var(--md-sys-color-surface-container-high)] transition-colors cursor-pointer"
                         title="Tutup Detail"
                       >
