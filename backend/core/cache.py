@@ -439,9 +439,6 @@ def purge_cloudflare_cache(
             except Exception:
                 pass
 
-    if not zid:
-        zid = "fea480d7c87de02bcab4459efbb103b6"
-
     if not token or not zid:
         return {"success": False, "reason": "No Cloudflare credentials found"}
 

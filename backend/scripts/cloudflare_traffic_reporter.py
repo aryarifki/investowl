@@ -37,12 +37,12 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 load_env(BASE_DIR / ".env")
 load_env(Path("/root/.cloudflare_credentials"))
 
-CF_API_TOKEN = os.getenv("CLOUDFLARE_API_TOKEN", "")
-CF_ZONE_ID = os.getenv("CLOUDFLARE_ZONE_ID", "fea480d7c87de02bcab4459efbb103b6")
-CF_HOST = os.getenv("CLOUDFLARE_HOST", "investowl.avenia.my.id")
-TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_STATS_BOT_TOKEN") or os.getenv("TELEGRAM_BOT_TOKEN", "8995385834:AAFPF7qpLVGCZAZ7pUz40kMSPixrVaNer5k")
-TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_STATS_CHAT_ID") or os.getenv("TELEGRAM_CHAT_ID", "-1004373620684")
-TELEGRAM_THREAD_ID = os.getenv("TELEGRAM_THREAD_STATS_AUDIT")
+CF_API_TOKEN = os.getenv("CLOUDFLARE_API_TOKEN", "").strip()
+CF_ZONE_ID = os.getenv("CLOUDFLARE_ZONE_ID", "").strip()
+CF_HOST = os.getenv("CLOUDFLARE_HOST", "investowl.avenia.my.id").strip()
+TELEGRAM_BOT_TOKEN = (os.getenv("TELEGRAM_STATS_BOT_TOKEN") or os.getenv("TELEGRAM_BOT_TOKEN") or "").strip()
+TELEGRAM_CHAT_ID = (os.getenv("TELEGRAM_STATS_CHAT_ID") or os.getenv("TELEGRAM_CHAT_ID") or "").strip()
+TELEGRAM_THREAD_ID = (os.getenv("TELEGRAM_THREAD_STATS_AUDIT") or "").strip()
 
 # ── Helpers ──
 def format_bytes(num_bytes: int) -> str:
@@ -285,7 +285,11 @@ def main():
     args = parser.parse_args()
 
     if not TELEGRAM_BOT_TOKEN:
-        print("❌ Error: TELEGRAM_STATS_BOT_TOKEN belum diset.")
+        print("❌ Error: TELEGRAM_STATS_BOT_TOKEN / TELEGRAM_BOT_TOKEN belum diset di .env")
+        sys.exit(1)
+
+    if not args.chat_id:
+        print("❌ Error: TELEGRAM_STATS_CHAT_ID / TELEGRAM_CHAT_ID belum diset di .env")
         sys.exit(1)
 
     if args.test:
@@ -300,7 +304,11 @@ def main():
         return
 
     if not CF_API_TOKEN:
-        print("❌ Error: CLOUDFLARE_API_TOKEN belum diset.")
+        print("❌ Error: CLOUDFLARE_API_TOKEN belum diset di .env")
+        sys.exit(1)
+
+    if not CF_ZONE_ID:
+        print("❌ Error: CLOUDFLARE_ZONE_ID belum diset di .env")
         sys.exit(1)
 
     # Time calculations (WIB UTC+7)
