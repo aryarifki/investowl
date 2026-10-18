@@ -14,17 +14,19 @@ export const authOptions: NextAuthOptions = {
   },
   callbacks: {
     async jwt({ token, account, user }) {
-      if (account && user) {
+      const email = user?.email || token.email;
+      // Sinkronkan saat awal login (account && user) ATAU jika status akun belum disetujui (agar saat diapprove admin langsung aktif)
+      if (email && (account || token.is_approved !== true)) {
         try {
           const apiUrl = process.env.INTERNAL_BACKEND_URL || "http://127.0.0.1:8001";
           const res = await fetch(`${apiUrl}/api/users/sync`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
-              email: user.email,
-              name: user.name,
-              image: user.image,
-              provider: account.provider,
+              email: email,
+              name: user?.name || token.name,
+              image: user?.image || token.picture,
+              provider: account?.provider || "google",
             })
           });
           
@@ -38,7 +40,9 @@ export const authOptions: NextAuthOptions = {
           }
         } catch (e) {
           console.error("Gagal sinkronisasi user dengan backend:", e);
-          token.is_approved = false;
+          if (token.is_approved === undefined) {
+            token.is_approved = false;
+          }
         }
       }
       return token;

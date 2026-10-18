@@ -34,7 +34,7 @@ def sync_user(user_req: schemas.UserSyncRequest, db: Session = Depends(get_db)):
             image=user_req.image,
             provider=user_req.provider,
             role="admin" if is_owner else "user",
-            is_approved=True  # Auto-approved so users can seamlessly save and sync data
+            is_approved=True if is_owner else False  # Non-admin accounts require admin approval
         )
         db.add(user)
         db.commit()

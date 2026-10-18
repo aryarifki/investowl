@@ -6,15 +6,33 @@ export default withAuth(
     const token = req.nextauth.token;
     const path = req.nextUrl.pathname;
 
-    // Proteksi halaman admin hanya untuk akun dengan role admin
+    const isApproved = token?.is_approved === true || token?.role === "admin";
+
+    // 1. Proteksi halaman admin hanya untuk akun dengan role admin
     if (path.startsWith("/admin")) {
       if (token?.role !== "admin") {
         return NextResponse.redirect(new URL("/", req.url));
       }
     }
 
-    // Redirect halaman pending ke home
-    if (path === "/pending") {
+    // 2. Proteksi rute VIP/Privat: Jika user belum disetujui admin, arahkan ke /pending
+    const protectedRoutes = [
+      "/signal",
+      "/konglo",
+      "/foreign",
+      "/backtest",
+      "/nyangkut",
+      "/whales",
+    ];
+
+    if (protectedRoutes.some((route) => path === route || path.startsWith(`${route}/`))) {
+      if (!isApproved) {
+        return NextResponse.redirect(new URL("/pending", req.url));
+      }
+    }
+
+    // 3. Jika user yang sudah disetujui mencoba mengakses /pending, arahkan ke home
+    if (path === "/pending" && isApproved) {
       return NextResponse.redirect(new URL("/", req.url));
     }
   },

@@ -49,7 +49,7 @@ export default function LoginPage() {
           {/* Action Buttons */}
           <div className="space-y-3.5">
             <button
-              onClick={() => signIn("google", { callbackUrl: "/" })}
+              onClick={() => signIn("google", { callbackUrl: "/pending" })}
               className="w-full flex items-center justify-center gap-3 bg-[var(--md-sys-color-surface-container-high)] hover:bg-[var(--md-sys-color-surface-container-highest)] text-[var(--md-sys-color-on-surface)] border border-[var(--md-sys-color-outline-variant)] hover:border-[var(--md-sys-color-primary)] rounded-xl px-5 py-3.5 text-sm font-bold transition-all active:scale-[0.99] shadow-xs cursor-pointer"
             >
               <Icon icon="logos:google-icon" width="20" />
@@ -59,43 +59,68 @@ export default function LoginPage() {
             <div className="flex items-center py-1">
               <div className="flex-grow border-t border-[var(--md-sys-color-outline-variant)]"></div>
               <span className="flex-shrink-0 mx-3 text-[10px] font-mono font-bold tracking-[0.2em] text-[var(--md-sys-color-on-surface-variant)] uppercase">
-                Atau
+                Request Akses Persetujuan
               </span>
               <div className="flex-grow border-t border-[var(--md-sys-color-outline-variant)]"></div>
             </div>
 
-            <button
-              onClick={handleWhatsApp}
-              className="w-full flex items-center justify-center gap-2.5 bg-[#0F766E] hover:bg-[#115E59] text-white rounded-xl px-5 py-3.5 text-sm font-bold transition-all active:scale-[0.99] shadow-xs cursor-pointer"
-            >
-              <Icon icon="ph:whatsapp-logo-fill" width="20" />
-              <span>Request Akses Akun via WhatsApp</span>
-            </button>
+            {/* Tombol Request Akses Berjejer Rapi 1 Baris */}
+            <div className="grid grid-cols-2 gap-3">
+              <a
+                href="https://wa.me/6287882725845?text=Halo%20Admin%20InvestOwl,%20saya%20ingin%20request%20persetujuan%20akses%20akun%20saya."
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex items-center justify-center gap-2 bg-[#25D366]/10 hover:bg-[#25D366]/20 text-[#0f5132] dark:text-[#4ade80] border border-[#25D366]/40 dark:border-[#25D366]/35 rounded-xl px-3 sm:px-4 py-3 text-xs sm:text-sm font-bold transition-all active:scale-[0.98] shadow-xs cursor-pointer group"
+              >
+                <Icon icon="logos:whatsapp-icon" width="20" className="flex-shrink-0 transition-transform group-hover:scale-110" />
+                <span className="truncate">WhatsApp</span>
+              </a>
+
+              <a
+                href="https://t.me/theinvestowl_id"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex items-center justify-center gap-2 bg-[#0088cc]/10 hover:bg-[#0088cc]/20 text-[#0c5460] dark:text-[#38bdf8] border border-[#0088cc]/40 dark:border-[#0088cc]/35 rounded-xl px-3 sm:px-4 py-3 text-xs sm:text-sm font-bold transition-all active:scale-[0.98] shadow-xs cursor-pointer group"
+              >
+                <Icon icon="logos:telegram" width="20" className="flex-shrink-0 transition-transform group-hover:scale-110" />
+                <span className="truncate">Grup Telegram</span>
+              </a>
+            </div>
           </div>
 
-          {/* PERBAIKAN TATA LETAK DISCLAIMER */}
+          {/* DISCLAIMER EDUKASI & RISET */}
           <div className="mt-8 pt-6 border-t border-[var(--md-sys-color-outline-variant)]">
-            <div className="bg-[var(--md-sys-color-surface-container-low)] border border-[var(--md-sys-color-outline-variant)] rounded-xl p-4">
-              <div className="flex items-center gap-2 mb-2 text-amber-500 font-semibold text-xs uppercase tracking-wider">
-                <Icon icon="ph:shield-warning-duotone" width="16" />
-                <span>Disclaimer Edukasi & Riset</span>
+            <div className="bg-[var(--md-sys-color-surface-container-low)] border border-[var(--md-sys-color-outline-variant)] rounded-2xl p-4 sm:p-5 shadow-2xs">
+              <div className="flex items-center gap-2 mb-2.5 text-amber-500 dark:text-amber-400 font-semibold text-xs uppercase tracking-wider">
+                <Icon icon="ph:shield-warning-duotone" width="18" />
+                <span>Disclaimer Edukasi &amp; Riset</span>
               </div>
-              <p className="text-[11px] leading-relaxed text-[var(--md-sys-color-on-surface-variant)] text-justify">
-                Platform ini dibangun untuk tujuan edukasi serta riset kuantitatif data science. Bukan merupakan saran atau rekomendasi investasi finansial. Klasifikasi perilaku partisipan (&quot;Smart Money&quot;, &quot;Retail&quot;, dsb.) adalah estimasi heuristik matematika berbasis pola data transaksi historis, bukan identitas kepemilikan resmi. Segala keputusan transaksi pasar modal sepenuhnya berada di bawah tanggung jawab pengguna.
+              <p className="text-[11px] sm:text-xs leading-relaxed text-[var(--md-sys-color-on-surface-variant)] text-justify">
+                The Investowl adalah platform analitik komputasi dan riset kuantitatif berbasis data science dan pemodelan statistik pasar modal. Seluruh metrik, grafik bandarmologi, estimasi arus modal institusi (&quot;Smart Money&quot;), dan sinyal algoritma merupakan estimasi probabilitas matematis dari data transaksi historis Bursa Efek Indonesia (IDX) dan <strong>bukan merupakan rekomendasi, anjuran, atau ajakan membeli/menjual instrumen finansial</strong>. The Investowl bukan penasihat investasi berlisensi (<em>financial advisor</em>). Segala keputusan transaksi pasar modal, potensi keuntungan, maupun risiko kerugian berada sepenuhnya di bawah tanggung jawab mandiri pengguna (<em>Do Your Own Research - DYOR</em>).
               </p>
             </div>
           </div>
         </div>
 
-        {/* FOOTER: COPYRIGHT & KONTAK AUTHOR */}
-        <footer className="text-center space-y-2 py-2">
-          <div className="flex items-center justify-center gap-4 text-xs font-medium text-[var(--md-sys-color-on-surface-variant)]">
+        {/* FOOTER: COPYRIGHT, LISENSI & KONTAK */}
+        <footer className="text-center space-y-2.5 py-3">
+          <div className="flex flex-wrap items-center justify-center gap-3 sm:gap-4 text-xs font-medium text-[var(--md-sys-color-on-surface-variant)]">
             <a
               href="mailto:adryanrifky716@gmail.com"
               className="flex items-center gap-1.5 hover:text-[var(--md-sys-color-primary)] transition-colors"
             >
               <Icon icon="ph:envelope-simple-duotone" width="16" />
               <span>adryanrifky716@gmail.com</span>
+            </a>
+            <span className="opacity-30">•</span>
+            <a
+              href="https://t.me/theinvestowl_id"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="flex items-center gap-1.5 hover:text-[#0088cc] dark:hover:text-[#38bdf8] transition-colors"
+            >
+              <Icon icon="ph:telegram-logo-duotone" width="16" />
+              <span>Grup Telegram</span>
             </a>
             <span className="opacity-30">•</span>
             <a
@@ -109,8 +134,8 @@ export default function LoginPage() {
             </a>
           </div>
 
-          <div className="text-[11px] font-mono text-[var(--md-sys-color-on-surface-variant)] opacity-80">
-            copyright &copy; 2026 Adryan Rifky. All rights reserved.
+          <div className="text-[11px] font-mono text-[var(--md-sys-color-on-surface-variant)] opacity-85">
+            Proprietary Academic &amp; Research License &bull; Copyright &copy; 2026 Adryan Rifky. All rights reserved.
           </div>
         </footer>
       </div>

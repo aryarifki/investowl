@@ -28,22 +28,34 @@ export default function PendingPage() {
         </p>
 
         <div className="w-full space-y-3">
-          <a
-            href={waLink}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="w-full flex items-center justify-center gap-3 bg-[var(--md-sys-color-primary-container)] hover:bg-[var(--md-sys-color-primary)] text-[var(--md-sys-color-on-primary-container)] hover:text-[var(--md-sys-color-on-primary)] px-4 py-3 rounded-full font-bold transition-all active:scale-[0.98] shadow-sm"
-          >
-            <Icon icon="ic:baseline-whatsapp" width="22" />
-            Beritahu Admin di WhatsApp
-          </a>
+          <div className="grid grid-cols-2 gap-2.5 w-full">
+            <a
+              href={waLink}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="flex items-center justify-center gap-2 bg-[#25D366]/10 hover:bg-[#25D366]/20 text-[#0f5132] dark:text-[#4ade80] border border-[#25D366]/40 dark:border-[#25D366]/35 px-3 py-3 rounded-xl font-bold text-xs sm:text-sm transition-all active:scale-[0.98] shadow-xs cursor-pointer group"
+            >
+              <Icon icon="logos:whatsapp-icon" width="18" className="flex-shrink-0 transition-transform group-hover:scale-110" />
+              <span className="truncate">WhatsApp</span>
+            </a>
+
+            <a
+              href="https://t.me/theinvestowl_id"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="flex items-center justify-center gap-2 bg-[#0088cc]/10 hover:bg-[#0088cc]/20 text-[#0c5460] dark:text-[#38bdf8] border border-[#0088cc]/40 dark:border-[#0088cc]/35 px-3 py-3 rounded-xl font-bold text-xs sm:text-sm transition-all active:scale-[0.98] shadow-xs cursor-pointer group"
+            >
+              <Icon icon="logos:telegram" width="18" className="flex-shrink-0 transition-transform group-hover:scale-110" />
+              <span className="truncate">Grup Telegram</span>
+            </a>
+          </div>
 
           <button
             onClick={() => signOut({ callbackUrl: "/login" })}
-            className="w-full flex items-center justify-center gap-2 bg-transparent text-[var(--md-sys-color-on-surface-variant)] hover:text-[var(--color-negative)] px-4 py-2.5 rounded-full font-semibold transition-all"
+            className="w-full flex items-center justify-center gap-2 bg-transparent text-[var(--md-sys-color-on-surface-variant)] hover:text-[var(--color-negative)] px-4 py-2.5 rounded-full font-semibold text-xs sm:text-sm transition-all cursor-pointer"
           >
             <Icon icon="ph:sign-out-bold" />
-            Ganti Akun (Sign Out)
+            <span>Ganti Akun (Sign Out)</span>
           </button>
         </div>
         
