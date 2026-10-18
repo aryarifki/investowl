@@ -8,8 +8,9 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 from datetime import date, timedelta
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List
 
 import numpy as np
 import pandas as pd
@@ -38,7 +39,8 @@ try:
         decode_responses=True,
     )
     redis_client.ping()
-except Exception:
+except Exception as e:
+    logger.warning(f"[Cache] Redis startup connection failed: {e}. Running with Redis cache disabled.")
     redis_client = None
 
 router = APIRouter(prefix="/api/foreign-flow", tags=["Foreign Flow Deep Dive"])
@@ -83,81 +85,100 @@ SECTOR_META = {
         "db_sector": "Energi",
         "icon": "ph:lightning-duotone",
         "color": "amber",
-        "top_stocks": ["ADRO", "BREN", "PTBA", "MEDC", "AKRA"],
     },
     "IDXBASIC": {
         "name": "Barang Baku (Basic Materials)",
         "db_sector": "Barang Baku",
         "icon": "ph:cube-duotone",
         "color": "emerald",
-        "top_stocks": ["BRPT", "TPIA", "INKP", "MDKA", "ANTM"],
     },
     "IDXINDUST": {
         "name": "Perindustrian (Industrials)",
         "db_sector": "Perindustrian",
         "icon": "ph:factory-duotone",
         "color": "indigo",
-        "top_stocks": ["UNTR", "ASGR", "MARK", "BNBR"],
     },
     "IDXNONCYC": {
         "name": "Konsumer Primer (Consumer Non-Cyclicals)",
         "db_sector": "Barang Konsumen Primer",
         "icon": "ph:shopping-cart-duotone",
         "color": "teal",
-        "top_stocks": ["ICBP", "INDF", "UNVR", "CPIN", "AMRT"],
     },
     "IDXCYCLIC": {
         "name": "Konsumer Non-Primer (Consumer Cyclicals)",
         "db_sector": "Barang Konsumen Non-Primer",
         "icon": "ph:storefront-duotone",
         "color": "sky",
-        "top_stocks": ["ASII", "ACES", "MAPI", "AUTO", "ERAA"],
     },
     "IDXHEALTH": {
         "name": "Kesehatan (Healthcare)",
         "db_sector": "Kesehatan",
         "icon": "ph:first-aid-duotone",
         "color": "rose",
-        "top_stocks": ["KLBF", "MIKA", "HEAL", "SILO"],
     },
     "IDXFINANCE": {
         "name": "Keuangan (Financials)",
         "db_sector": "Keuangan",
         "icon": "ph:bank-duotone",
         "color": "blue",
-        "top_stocks": ["BBCA", "BBRI", "BMRI", "BBNI", "BBTN"],
     },
     "IDXPROPERT": {
         "name": "Properti & Real Estat (Real Estate)",
         "db_sector": "Properti & Real Estat",
         "icon": "ph:buildings-duotone",
         "color": "purple",
-        "top_stocks": ["BSDE", "CTRA", "PWON", "SMRA", "ASRI"],
     },
     "IDXTECHNO": {
         "name": "Teknologi (Technology)",
         "db_sector": "Teknologi",
         "icon": "ph:cpu-duotone",
         "color": "violet",
-        "top_stocks": ["GOTO", "EMTK", "DCII", "BUKA", "WIFI"],
     },
     "IDXINFRA": {
         "name": "Infrastruktur (Infrastructure)",
         "db_sector": "Infrastruktur",
         "icon": "ph:broadcast-duotone",
         "color": "orange",
-        "top_stocks": ["TLKM", "JSMR", "TOWR", "TBIG", "PGAS"],
     },
     "IDXTRANS": {
         "name": "Transportasi & Logistik (Logistics)",
         "db_sector": "Transportasi & Logistik",
         "icon": "ph:airplane-tilt-duotone",
         "color": "cyan",
-        "top_stocks": ["BIRD", "SMDR", "ASSA", "TMAS"],
     },
 }
 
+# Fallback cadangan jika data bursa suatu hari bursa belum memiliki volume sektor
+DEFAULT_FALLBACK_STOCKS: Dict[str, List[str]] = {
+    "IDXENERGY": ["ADRO", "BREN", "PTBA", "MEDC", "AKRA"],
+    "IDXBASIC": ["BRPT", "TPIA", "INKP", "MDKA", "ANTM"],
+    "IDXINDUST": ["UNTR", "ASII", "ASGR", "MARK", "HEXA"],
+    "IDXNONCYC": ["ICBP", "INDF", "UNVR", "CPIN", "AMRT"],
+    "IDXCYCLIC": ["ASII", "ACES", "MAPI", "AUTO", "ERAA"],
+    "IDXHEALTH": ["KLBF", "MIKA", "HEAL", "SILO", "SIDO"],
+    "IDXFINANCE": ["BBCA", "BBRI", "BMRI", "BBNI", "BRIS"],
+    "IDXPROPERT": ["BSDE", "CTRA", "PWON", "SMRA", "PANI"],
+    "IDXTECHNO": ["GOTO", "EMTK", "DCII", "BUKA", "WIFI"],
+    "IDXINFRA": ["TLKM", "JSMR", "TOWR", "TBIG", "ISAT"],
+    "IDXTRANS": ["BIRD", "SMDR", "ASSA", "TMAS", "GIAA"],
+}
+
 DB_SECTOR_TO_CODE = {meta["db_sector"]: code for code, meta in SECTOR_META.items()}
+
+# Thresholds konfigurasi Foreign Exodus Radar sektor (mencegah magic numbers)
+SECTOR_RADAR_THRESHOLDS = {
+    "EXODUS_1D": -300_000_000_000,
+    "EXODUS_5D": -600_000_000_000,
+    "HIDDEN_DIST_5D": -150_000_000_000,
+    "INFLOW_SURGE_1D": 80_000_000_000,
+    "INFLOW_SURGE_COMBO_1D": 40_000_000_000,
+    "INFLOW_SURGE_COMBO_5D": 60_000_000_000,
+    "BOTTOMING_1D": 15_000_000_000,
+    "RET_HIDDEN_DIST_5D": -0.8,
+    "RET_HIDDEN_DIST_PEAK_5D": -0.5,
+    "RET_BOTTOMING_20D": -3.0,
+    "RET_BOTTOMING_5D": -2.0,
+}
 
 
 def _evaluate_sector_foreign_state(net_1d: float, net_5d: float, ret_5d: float, ret_20d: float) -> tuple[str, str]:
@@ -165,23 +186,24 @@ def _evaluate_sector_foreign_state(net_1d: float, net_5d: float, ret_5d: float, 
     Evaluasi status aksi modal asing pada sektor mengadopsi logika Foreign Exodus Radar:
     - SECTOR EXODUS: Outflow masif dengan pelemahan harga indeks.
     - HIDDEN DISTRIBUTION: Harga indeks sektor flat/naik, tapi asing membuang masif (> 150M-300M).
-    - INFLOW SURGE: Akumulasi asing agresif (+50M 1D dan +80M 5D).
+    - INFLOW SURGE: Akumulasi asing agresif (+40M 1D dan +60M 5D, atau +80M 1D).
     - BOTTOMING: Sektor diskon (ret_20d < -3% atau ret_5d < -2%), tapi asing mulai serok kembali.
     - NORMAL: Aliran asing stabil / moderat.
     """
-    if net_1d <= -300_000_000_000 or (net_5d <= -600_000_000_000 and net_1d < 0):
-        if ret_5d >= -0.8:
+    t = SECTOR_RADAR_THRESHOLDS
+    if net_1d <= t["EXODUS_1D"] or (net_5d <= t["EXODUS_5D"] and net_1d < 0):
+        if ret_5d >= t["RET_HIDDEN_DIST_5D"]:
             return "HIDDEN DISTRIBUTION", "Distribusi Asing Tersembunyi (Harga Ditahan)"
         else:
             return "SECTOR EXODUS", "Eksodus Modal Asing Masif (Tekanan Jual Kuat)"
 
-    if net_5d <= -150_000_000_000 and net_1d <= 0 and ret_5d >= -0.5:
+    if net_5d <= t["HIDDEN_DIST_5D"] and net_1d <= 0 and ret_5d >= t["RET_HIDDEN_DIST_PEAK_5D"]:
         return "HIDDEN DISTRIBUTION", "Distribusi Asing Tersembunyi di Puncak"
 
-    if (net_1d >= 40_000_000_000 and net_5d >= 60_000_000_000) or (net_1d >= 80_000_000_000):
+    if (net_1d >= t["INFLOW_SURGE_COMBO_1D"] and net_5d >= t["INFLOW_SURGE_COMBO_5D"]) or (net_1d >= t["INFLOW_SURGE_1D"]):
         return "INFLOW SURGE", "Serbuan Akumulasi Modal Asing (Inflow Kuat)"
 
-    if (ret_20d <= -3.0 or ret_5d <= -2.0) and net_1d >= 15_000_000_000:
+    if (ret_20d <= t["RET_BOTTOMING_20D"] or ret_5d <= t["RET_BOTTOMING_5D"]) and net_1d >= t["BOTTOMING_1D"]:
         return "BOTTOMING", "Kapitulasi Selesai: Asing Mulai Serok Bawah"
 
     if net_1d > 0:
@@ -189,8 +211,17 @@ def _evaluate_sector_foreign_state(net_1d: float, net_5d: float, ret_5d: float, 
     return "NORMAL", "Aliran Asing Normal (Netral)"
 
 
+# Guard untuk mencegah saturasi connection pool PostgreSQL dari background tasks
+_save_semaphore = threading.BoundedSemaphore(value=3)
+
+
 def _async_save_foreign_analytics(ticker: str, lookback_days: int, payload: dict[str, Any]) -> None:
-    """Simpan hasil JIT ke PostgreSQL secara asynchronous agar latensi HTTP tetap sub-detik."""
+    """Simpan hasil JIT ke PostgreSQL secara asynchronous dengan semaphore guard agar connection pool aman."""
+    acquired = _save_semaphore.acquire(timeout=10)
+    if not acquired:
+        logger.warning(f"[JIT] Async save semaphore timeout for {ticker} ({lookback_days}D). Skipped to avoid pool exhaustion.")
+        return
+
     try:
         with engine.begin() as conn:
             conn.execute(
@@ -225,6 +256,8 @@ def _async_save_foreign_analytics(ticker: str, lookback_days: int, payload: dict
             logger.info(f"[JIT] Async saved analytics for {ticker} ({lookback_days}D) to PostgreSQL")
     except Exception as e:
         logger.error(f"[JIT] Failed to async save analytics for {ticker}: {e}")
+    finally:
+        _save_semaphore.release()
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -240,10 +273,10 @@ def get_sector_rotation_summary(response: Response, db: Session = Depends(get_db
             cached = redis_client.get(cache_key)
             if cached:
                 return json.loads(cached)
-        except Exception:
-            pass
+        except Exception as e:
+            logger.warning(f"[Cache] Redis get failed for {cache_key}: {e}")
 
-    # 1. Query Indeks Sektoral & Benchmark IHSG
+    # 1. Query Indeks Sektoral & Benchmark IHSG (dibatasi 75 hari terakhir untuk kalkulasi RRG yang cepat & presisi)
     query_idx = text("""
         SELECT date, index_code, close, value, volume, market_cap
         FROM idx_index_summary
@@ -252,25 +285,61 @@ def get_sector_rotation_summary(response: Response, db: Session = Depends(get_db
             'IDXNONCYC', 'IDXCYCLIC', 'IDXHEALTH', 'IDXFINANCE', 
             'IDXPROPERT', 'IDXTECHNO', 'IDXINFRA', 'IDXTRANS'
         )
+        AND date >= (SELECT MAX(date) - INTERVAL '75 days' FROM idx_index_summary)
         ORDER BY date ASC
     """)
     rows_idx = db.execute(query_idx).fetchall()
     if not rows_idx:
         raise HTTPException(status_code=404, detail="Data indeks sektoral belum tersedia di database.")
 
-    # 2. Query Foreign Net Flow Sektoral (Join broker_flow x tickers)
-    query_ff = text("""
-        SELECT t.sector,
-               SUM(CASE WHEN bf.date = (SELECT MAX(date) FROM broker_flow) THEN bf.foreign_net_broker ELSE 0 END) as net_1d,
-               SUM(CASE WHEN bf.date >= (SELECT MAX(date) - INTERVAL '7 days' FROM broker_flow) THEN bf.foreign_net_broker ELSE 0 END) as net_5d,
-               SUM(CASE WHEN bf.date >= (SELECT MAX(date) - INTERVAL '30 days' FROM broker_flow) THEN bf.foreign_net_broker ELSE 0 END) as net_20d
-        FROM broker_flow bf
-        JOIN tickers t ON bf.ticker = t.ticker
-        WHERE bf.date >= (SELECT MAX(date) - INTERVAL '30 days' FROM broker_flow)
-        GROUP BY t.sector
+    # 2. Query Foreign Net Flow Sektoral & Top Dynamic Stocks via Single CTE (Sub-detik & Bebas Subquery Berulang)
+    query_ff_and_top = text("""
+        WITH latest_dates AS (
+            SELECT 
+                MAX(date) as max_date,
+                MAX(date) - INTERVAL '7 days' as date_5d_start,
+                MAX(date) - INTERVAL '30 days' as date_20d_start
+            FROM broker_flow
+        ),
+        sector_flows AS (
+            SELECT t.sector,
+                   SUM(CASE WHEN bf.date = ld.max_date THEN bf.foreign_net_broker ELSE 0 END) as net_1d,
+                   SUM(CASE WHEN bf.date >= ld.date_5d_start THEN bf.foreign_net_broker ELSE 0 END) as net_5d,
+                   SUM(CASE WHEN bf.date >= ld.date_20d_start THEN bf.foreign_net_broker ELSE 0 END) as net_20d
+            FROM broker_flow bf
+            CROSS JOIN latest_dates ld
+            JOIN tickers t ON bf.ticker = t.ticker
+            WHERE bf.date >= ld.date_20d_start AND t.sector IS NOT NULL
+            GROUP BY t.sector
+        ),
+        ranked_stocks AS (
+            SELECT 
+                t.sector,
+                bf.ticker,
+                bf.total_value,
+                ROW_NUMBER() OVER(PARTITION BY t.sector ORDER BY bf.total_value DESC NULLS LAST) as rn
+            FROM broker_flow bf
+            CROSS JOIN latest_dates ld
+            JOIN tickers t ON bf.ticker = t.ticker
+            WHERE bf.date = ld.max_date AND t.sector IS NOT NULL AND t.is_active = true
+        ),
+        top_tickers_agg AS (
+            SELECT sector, array_agg(ticker ORDER BY rn) as top_tickers
+            FROM ranked_stocks
+            WHERE rn <= 5
+            GROUP BY sector
+        )
+        SELECT sf.sector, sf.net_1d, sf.net_5d, sf.net_20d, COALESCE(ta.top_tickers, '{}') as top_tickers
+        FROM sector_flows sf
+        LEFT JOIN top_tickers_agg ta ON sf.sector = ta.sector
     """)
-    rows_ff = db.execute(query_ff).fetchall()
-    ff_by_db_sector = {r[0]: (float(r[1] or 0), float(r[2] or 0), float(r[3] or 0)) for r in rows_ff}
+    rows_ff = db.execute(query_ff_and_top).fetchall()
+    ff_by_db_sector = {}
+    top_tickers_by_db_sector = {}
+    for r in rows_ff:
+        sec_name = r[0]
+        ff_by_db_sector[sec_name] = (float(r[1] or 0), float(r[2] or 0), float(r[3] or 0))
+        top_tickers_by_db_sector[sec_name] = list(r[4]) if r[4] else []
 
     df = pd.DataFrame(rows_idx, columns=["date", "index_code", "close", "value", "volume", "market_cap"])
     df["close"] = df["close"].astype(float)
@@ -336,6 +405,10 @@ def get_sector_rotation_summary(response: Response, db: Session = Depends(get_db
 
         f_state, f_label = _evaluate_sector_foreign_state(fn_1d, fn_5d, ret_5d, ret_20d)
 
+        # Emiten penggerak real-time (likuiditas turnover terbesar hari bursa terkini)
+        dynamic_top = top_tickers_by_db_sector.get(db_sec)
+        effective_top_stocks = dynamic_top if dynamic_top and len(dynamic_top) > 0 else DEFAULT_FALLBACK_STOCKS.get(s_code, [])
+
         sectors_list.append({
             "code": s_code,
             "name": meta["name"],
@@ -356,7 +429,7 @@ def get_sector_rotation_summary(response: Response, db: Session = Depends(get_db
             "rs_ratio": curr_rs,
             "rs_momentum": curr_mom,
             "quadrant": quadrant,
-            "top_stocks": meta["top_stocks"],
+            "top_stocks": effective_top_stocks,
         })
 
     for s in sectors_list:
@@ -382,8 +455,8 @@ def get_sector_rotation_summary(response: Response, db: Session = Depends(get_db
     if redis_client:
         try:
             redis_client.setex(cache_key, 300, json.dumps(payload))
-        except Exception:
-            pass
+        except Exception as e:
+            logger.warning(f"[Cache] Redis setex failed for {cache_key}: {e}")
 
     return payload
 
@@ -406,28 +479,30 @@ def get_sector_history(
             cached = redis_client.get(cache_key)
             if cached:
                 return json.loads(cached)
-        except Exception:
-            pass
+        except Exception as e:
+            logger.warning(f"[Cache] Redis get failed for {cache_key}: {e}")
 
     db_sec = SECTOR_META[sector]["db_sector"]
 
-    # 1. Query Indeks Sektor & COMPOSITE
+    # 1. Query Indeks Sektor & COMPOSITE (dibatasi 150 hari terakhir agar cepat)
     query = text("""
         SELECT date, index_code, close, value
         FROM idx_index_summary
         WHERE index_code IN (:sector, 'COMPOSITE')
+          AND date >= (SELECT MAX(date) - INTERVAL '150 days' FROM idx_index_summary)
         ORDER BY date ASC
     """)
     rows = db.execute(query, {"sector": sector}).fetchall()
     if not rows:
         raise HTTPException(status_code=404, detail=f"Data historis untuk sektor '{sector}' tidak ditemukan.")
 
-    # 2. Query Foreign Net Flow Deret Waktu untuk Sektor Tersebut
+    # 2. Query Foreign Net Flow Deret Waktu untuk Sektor Tersebut (150 hari terakhir)
     q_sector_flow = text("""
         SELECT bf.date, SUM(bf.foreign_net_broker) as daily_flow
         FROM broker_flow bf
         JOIN tickers t ON bf.ticker = t.ticker
         WHERE t.sector = :db_sector
+          AND bf.date >= (SELECT MAX(date) - INTERVAL '150 days' FROM broker_flow)
         GROUP BY bf.date
         ORDER BY bf.date ASC
     """)
@@ -516,8 +591,8 @@ def get_sector_history(
     if redis_client:
         try:
             redis_client.setex(cache_key, 300, json.dumps(payload))
-        except Exception:
-            pass
+        except Exception as e:
+            logger.warning(f"[Cache] Redis setex failed for {cache_key}: {e}")
 
     return payload
 
@@ -548,8 +623,8 @@ def get_foreign_flow_analytics(
             cached_data = redis_client.get(cache_key)
             if cached_data:
                 return json.loads(cached_data)
-        except Exception:
-            pass
+        except Exception as e:
+            logger.warning(f"[Cache] Redis get failed for {cache_key}: {e}")
 
     # ── Tier 2: Ambil data dari tabel pre-computed PostgreSQL ─────────────────
     query = text("""
@@ -562,24 +637,34 @@ def get_foreign_flow_analytics(
 
     # Periksa apakah data DB masih segar (maksimal selisih 7 hari kalender dari data bursa terbaru)
     if row and row.timeseries and row.models:
-        payload = {
-            "ticker": row.ticker,
-            "company": {
-                "name": row.company_name or "Perusahaan Tidak Diketahui",
-                "group": row.group_name or "Independen / Belum Terpetakan",
-            },
-            "lookback_days": row.lookback_days,
-            "latest_date": str(row.latest_date),
-            "features": row.features or {},
-            "timeseries": row.timeseries or {},
-            "models": row.models or {},
-        }
-        if redis_client:
-            try:
-                redis_client.setex(cache_key, 28800, json.dumps(payload))
-            except Exception:
-                pass
-        return payload
+        days_stale = None
+        if row.latest_date:
+            days_stale = (date.today() - row.latest_date).days
+
+        if days_stale is not None and days_stale > 7:
+            logger.warning(
+                f"[JIT] Pre-computed DB data for {ticker} is stale ({days_stale}d old, latest={row.latest_date}). "
+                f"Falling back to Tier 3 JIT compute."
+            )
+        else:
+            payload = {
+                "ticker": row.ticker,
+                "company": {
+                    "name": row.company_name or "Perusahaan Tidak Diketahui",
+                    "group": row.group_name or "Independen / Belum Terpetakan",
+                },
+                "lookback_days": row.lookback_days,
+                "latest_date": str(row.latest_date),
+                "features": row.features or {},
+                "timeseries": row.timeseries or {},
+                "models": row.models or {},
+            }
+            if redis_client:
+                try:
+                    redis_client.setex(cache_key, 28800, json.dumps(payload))
+                except Exception as e:
+                    logger.warning(f"[Cache] Redis setex failed for {cache_key}: {e}")
+            return payload
 
     # ── Tier 3: JIT Real-Time Compute Fallback (Sub-detik, Zero-404) ──────────
     logger.info(f"[JIT] Computing foreign flow analytics on-the-fly for {ticker} ({lookback_days}D)...")
@@ -601,6 +686,19 @@ def get_foreign_flow_analytics(
             detail=f"Riwayat transaksi emiten '{ticker}' belum mencukupi untuk analitik statistik (min. 15 hari bursa).",
         )
 
+    # Potong data sesuai lookback_days dan tetapkan batas rentang tanggal
+    rows_macro_sorted = list(reversed(rows_macro))[-lookback_days:]
+    dates = [str(r.date) for r in rows_macro_sorted]
+    foreign_net = [float(r.foreign_net_broker or 0) for r in rows_macro_sorted]
+    closes = [float(r.close or 0) for r in rows_macro_sorted]
+    start_date = rows_macro_sorted[0].date
+    end_date = rows_macro_sorted[-1].date
+
+    returns = [0.0]
+    for i in range(1, len(closes)):
+        prev = closes[i - 1]
+        returns.append(float((closes[i] - prev) / prev) if prev > 0 else 0.0)
+
     # 2. Fetch metadata emiten
     q_meta = text("""
         SELECT t.name, m.conglomerate_group
@@ -612,32 +710,20 @@ def get_foreign_flow_analytics(
     company_name = meta_row.name if meta_row and meta_row.name else f"PT {ticker} Tbk"
     group_name = meta_row.conglomerate_group if meta_row and meta_row.conglomerate_group else "Independen / Belum Terpetakan"
 
-    # 3. Fetch aktivitas broker asing (micro)
+    # 3. Fetch aktivitas broker asing terikat rentang tanggal tepat (Bebas LIMIT 2000 & Filter Python)
     q_micro = text("""
         SELECT date, broker_code, net_value
         FROM broker_activity
-        WHERE ticker = :ticker AND participant_type = 'Asing'
-        ORDER BY date DESC
-        LIMIT 2000
+        WHERE ticker = :ticker 
+          AND participant_type = 'Asing'
+          AND date >= :start_date AND date <= :end_date
+        ORDER BY date ASC
     """)
-    rows_micro = db.execute(q_micro, {"ticker": ticker}).fetchall()
+    rows_micro = db.execute(q_micro, {"ticker": ticker, "start_date": start_date, "end_date": end_date}).fetchall()
 
-    # 4. Potong data sesuai lookback_days
-    rows_macro_sorted = list(reversed(rows_macro))[-lookback_days:]
-    dates = [str(r.date) for r in rows_macro_sorted]
-    foreign_net = [float(r.foreign_net_broker or 0) for r in rows_macro_sorted]
-    closes = [float(r.close or 0) for r in rows_macro_sorted]
-
-    returns = [0.0]
-    for i in range(1, len(closes)):
-        prev = closes[i - 1]
-        returns.append(float((closes[i] - prev) / prev) if prev > 0 else 0.0)
-
-    date_set = set(dates)
     micro_rows = [
         {"date": str(r.date), "broker_code": str(r.broker_code).strip(), "net_value": float(r.net_value or 0)}
         for r in rows_micro
-        if str(r.date) in date_set
     ]
 
     broker_net_totals: Dict[str, float] = {}
@@ -645,7 +731,7 @@ def get_foreign_flow_analytics(
         code = r["broker_code"]
         broker_net_totals[code] = broker_net_totals.get(code, 0.0) + r["net_value"]
 
-    # 5. Eksekusi Komputasi Analitik
+    # 4. Eksekusi Komputasi Analitik
     hhi_score = compute_foreign_hhi(list(broker_net_totals.values()))
     regime_data = compute_hmm_regime(foreign_net, n_states=3)
     var_irf_data = compute_var_irf(foreign_net, returns, lags=2, horizon=10)
@@ -681,14 +767,14 @@ def get_foreign_flow_analytics(
         },
     }
 
-    # 6. Simpan ke Redis (Cache 8 jam)
+    # 5. Simpan ke Redis (Cache 8 jam)
     if redis_client:
         try:
             redis_client.setex(cache_key, 28800, json.dumps(payload))
-        except Exception:
-            pass
+        except Exception as e:
+            logger.warning(f"[Cache] Redis setex failed for {cache_key}: {e}")
 
-    # 7. Asynchronous write ke PostgreSQL via BackgroundTasks
+    # 6. Asynchronous write ke PostgreSQL via BackgroundTasks (dengan Semaphore pool guard)
     background_tasks.add_task(_async_save_foreign_analytics, ticker, lookback_days, payload)
 
     return payload
