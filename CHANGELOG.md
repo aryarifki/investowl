@@ -4,6 +4,34 @@ Seluruh perubahan penting pada proyek **Re-Tracker (The Investowl)** didokumenta
 
 ---
 
+## [1.9.2] - 2026-10-19
+
+### 🦉 Universal Deep Purge Cache Synchronization, Master "Sync" Button & Radar Edge Case Hardening
+
+Pembaruan komprehensif pada sistem caching multi-tier (In-Memory L1, Redis L2, dan Cloudflare Edge CDN), peremajaan tombol Master "Sync" terpadu di navbar yang menyinkronkan seluruh tab dan halaman antarmuka secara instan, eliminasi distorsi `cumulative_exodus` pada pemicu 3-hari, serta penajaman `WARNING_5D_THRESHOLD` untuk mendeteksi *slow bleed* distribusi tersembunyi lebih dini.
+
+#### Ditambahkan (Added)
+- **Master "Sync" Button & Universal Synchronizer (`RefreshButton.tsx`)**:
+  - Mengubah label tombol navbar dari `"Sync DB"` menjadi **`"Sync"`** (dengan status interaktif `"Syncing..."` $\rightarrow$ `"Synced!"` $\rightarrow$ `"Sync"`).
+  - Menghubungkan seluruh tab dan halaman antarmuka ke tombol tersebut melalui:
+    - **Global SWR Revalidation**: Mengeksekusi `mutate(() => true, undefined, { revalidate: true })` untuk merevalidasi seluruh query data aktif di browser.
+    - **Zustand Store Reactivity**: Penambahan state `lastSyncTimestamp` dan aksi `triggerSync()`.
+    - **Cross-Component Event Broadcast**: Memancarkan event standar `window.dispatchEvent(new CustomEvent("investowl:sync"))`.
+  - Komponen kunci (`ForeignExodusRadar`, `SectorRotationDashboard`, dan hook `useForeignFlowAnalytics`) mendengarkan event tersebut dan seketika memicu pembaruan instan tanpa jeda.
+- **Universal Deep Purge Backend & Cloudflare CDN Edge (`system.py`)**:
+  - Mengupgrade endpoint `POST /api/logs/cache/purge?pattern=*`:
+    - Mengosongkan seluruh cache in-memory Python LRU: `forensic_cache`, `detail_cache`, `brokerflow_cache`, `summary_cache`, `screener_cache`, dan `UnifiedCache._fallback`.
+    - Membersihkan seluruh key Redis (termasuk keys tanpa prefix seperti `sector_rotation_summary*` dan `ff_deepdive*`).
+    - Memanggil Cloudflare API `purge_cloudflare_cache(purge_everything=True)` untuk mengosongkan Cloudflare Edge CDN cache, melenyapkan latensi stale response (`s-maxage=1800`).
+
+#### Diperbaiki (Fixed)
+- **Perbaikan Akumulasi Eksodus (`cumulative_exodus` di `forensic.py`)**:
+  - Mengeliminasi bug di mana inflow hari positif kecil dapat terakumulasi ke dalam `cumulative_exodus` saat pemicu 3-day crash aktif. Logika disempurnakan sehingga hanya arus keluar riil (`flow < 0`) yang diakumulasikan ke dalam memori krisis.
+- **Deteksi Slow-Bleed Dini (`WARNING_5D_THRESHOLD`)**:
+  - Menurunkan ambang batas distribusi 5-hari tersembunyi dari `-3.00 Triliun IDR` menjadi **`-2.00 Triliun IDR`** guna mengeliminasi blindspot 10 hari status "NORMAL" sebelum krisis terbuka dan mendeteksi distribusi institusional bertahap lebih awal.
+
+---
+
 ## [1.9.1] - 2026-10-19
 
 ### 🦉 Quantitative Threshold Recalibration & Cumulative 3-Day Crash Trigger (State Machine v3.2)

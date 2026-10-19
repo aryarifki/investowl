@@ -86,7 +86,7 @@ def _evaluate_market_state(timeline: List[Dict[str, Any]]) -> str:
     CRASH_1D_THRESHOLD = -2.50 * 1e12       # P3 (~3% hari terburuk / genuine crisis)
     CRASH_3D_THRESHOLD = -3.00 * 1e12       # 3-day cumulative crash (slow bleed crisis)
     WARNING_1D_THRESHOLD = -1.00 * 1e12     # P15 (~15% hari tekanan jual signifikan)
-    WARNING_5D_THRESHOLD = -3.00 * 1e12     # 5-day cumulative hidden distribution
+    WARNING_5D_THRESHOLD = -2.00 * 1e12     # 5-day cumulative hidden distribution (tangkap slow bleed lebih awal)
     CONVICTION_FLOOR = 300_000_000_000      # 300 Miliar IDR (selektif, hindari false bottoming)
     CLIMACTIC_THRESHOLD = 1.20 * 1e12       # P99 (1% hari akumulasi terbaik)
 
@@ -117,11 +117,10 @@ def _evaluate_market_state(timeline: List[Dict[str, Any]]) -> str:
 
         is_crash_trigger = (flow <= CRASH_1D_THRESHOLD) or (flow_3d <= CRASH_3D_THRESHOLD)
 
-        # Lacak akumulasi eksodus modal asing selama mode crash aktif
+        # Lacak akumulasi eksodus modal asing selama mode crash aktif (hanya hitung outflow riil < 0)
         if is_crash_trigger:
             in_crash_mode = True
-            cumulative_exodus += flow
-        elif in_crash_mode and flow < 0:
+        if in_crash_mode and flow < 0:
             cumulative_exodus += flow
 
         if flow > 0:

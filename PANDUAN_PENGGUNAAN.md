@@ -45,17 +45,49 @@ Komponen intelijen makro utama di bagian atas beranda yang memantau aliran modal
   - **Top 5 Culprit Brokers**: Broker sekuritas asing dengan nilai penjualan bersih terbesar hari ini (pelaku utama eksodus).
   - **Tabel Riwayat Harian Dinamis**: Menyajikan riwayat tanggal, status pasar harian, IHSG penutupan, Net Flow asing harian, dan aliran kumulatif.
 
-#### 📊 6 Status Siklus Pasar (Market State Machine v3.1):
-| State | Badge UI | Warna | Makna Pasar | Rekomendasi Aksi Investor |
-|---|---|---|---|---|
-| **NORMAL** | `NORM` | 🟢 Hijau Zamrud | Aliran modal asing stabil / akumulasi sehat (> -1T/hari). | *Normal Trading / Accumulation*. Manfaatkan sinyal AI di halaman `/signal`. |
-| **WARNING** | `WARN` | 🟡 Kuning Amber | Distribusi asing tersembunyi (outflow 5 hari $\le -5\text{T}$ tapi IHSG belum anjlok, atau outflow harian $\le -1\text{T}$). | *Be Cautious*. Perketat Stop Loss, kurangi margin, hindari mengejar harga atas. |
-| **CRASH** | `CRASH` | 🔴 Merah Mawar | Eksodus modal masif dan likuidasi paksa (outflow harian $\le -5\text{T}$). Sistem mengunci mode krisis (*latched*). | *Cash is King / Stay Away*. Jangan melakukan *bottom fishing* menangkap pisau jatuh. |
-| **BOTTOMING** | `BOTTOM` | 🟠 Oranye Cerah | Sinyal serap kapitulasi awal: 2 hari positif beruntun dengan *institutional conviction* pasca-CRASH. | *Watch & Wait*. Masuk sangat terbatas (maks 20-30% alokasi) khusus investor agresif. |
-| **RECOVERY_TESTING** | `TEST` | 🟡 Kuning Emas | Pengawasan ketat 5 hari bursa pasca-BOTTOMING untuk menguji ketahanan level support (>2% toleransi). | *Observe Patience*. Amati apakah level support IHSG bertahan dan inflow berlanjut. |
-| **CONFIRMED_BOTTOM** | `CONFIRM` | 🟢 Hijau Tua | Bottom terkonfirmasi penuh: IHSG bertahan di atas bottom dan net inflow 5 hari mencapai $\ge 5\%$ eksodus krisis. | *Safe to DCA / Buy*. Aman mulai akumulasi bertahap pada saham-saham penggerak indeks. |
+#### 📊 6 Status Siklus Pasar (Market State Machine v3.2):
+| State | Badge UI | Warna | Ambang Batas Kuantitatif | Makna Pasar | Rekomendasi Aksi Investor |
+|---|---|---|---|---|---|
+| **NORMAL** | `NORM` | 🟢 Hijau Zamrud | Flow harian $> -1.00\text{T}$ & kumulatif 5D $> -2.00\text{T}$ | Aliran modal asing stabil / akumulasi sehat. | *Normal Trading / Accumulation*. Manfaatkan sinyal AI di halaman `/signal`. |
+| **WARNING** | `WARN` | 🟡 Kuning Amber | 1D Flow $\le -1.00\text{T}$ (P15) **ATAU** 5D Flow $\le -2.00\text{T}$ | Tekanan jual institusi signifikan atau distribusi tersembunyi (*slow bleed*). | *Be Cautious*. Perketat Stop Loss, kurangi margin, hindari mengejar harga atas. |
+| **CRASH** | `CRASH` | 🔴 Merah Mawar | 1D Flow $\le -2.50\text{T}$ (P3) **ATAU** 3D Flow $\le -3.00\text{T}$ | Eksodus likuidasi paksa atau krisis likuidasi bertahap. Sistem mengunci mode krisis (*latched*). | *Cash is King / Stay Away*. Dilarang keras menangkap pisau jatuh (*bottom fishing*). |
+| **BOTTOMING** | `BOTTOM` | 🟠 Oranye Cerah | 2D inflow $\ge \max(300\text{B}, 3\%\text{ eksodus})$ **ATAU** 1D climactic $\ge +1.20\text{T}$ (P99) | Serap kapitulasi awal (*capitulation absorption*) oleh institusi besar pasca-CRASH. | *Watch & Wait*. Masuk sangat terbatas (maks 15-20% alokasi) khusus swing trader sangat agresif. |
+| **RECOVERY_TESTING** | `TEST` | 🟡 Kuning Emas | Pengawasan ketat 5 hari bursa pasca-BOTTOMING, IHSG bertahan di atas $-2\%$ support | Pengujian pemulihan harga dan konsistensi modal asing pasca-serap awal. | *Observe Patience*. Amati apakah level support IHSG bertahan dan inflow berlanjut. |
+| **CONFIRMED_BOTTOM** | `CONFIRM` | 🟢 Hijau Tua | IHSG bertahan di atas bottom & akumulasi inflow recovery $\ge 5\%$ eksodus krisis | Bottom terkonfirmasi penuh: validasi *smart money* akumulasi struktural. | *Safe to DCA / Buy*. Saat yang tepat untuk mulai masuk secara bertahap pada saham bluechip. |
 
-### B. Pencarian Cepat Emiten & Kartu Pantauan Pasar
+### B. Studi Kasus Riil: Krisis MSCI Downgrade Oktober 2026 & Panduan Timing Masuk
+
+Kasus nyata pada Oktober 2026 menjadi pedoman baku kalibrasi metodologi Re-Tracker:
+1. **Fatamorgana Arus Asing (Phantom Flow Saham Gocap)**:
+   - Pada 16 Oktober 2026, sistem lama mencatat inflow fatamorgana `+Rp 12,08 Triliun` akibat volume transaksi 11,89 miliar lembar GOTO di harga Rp 25 dihitung secara flat (`volume * 1000 = Rp 25.000/lembar`).
+   - Melalui perbaikan formula **Value-Weighted Flow (VWAP)**:
+     $$\text{Flow} = \sum (\text{Foreign Buy} - \text{Foreign Sell}) \times \left(\frac{\text{Value}}{\text{Volume}}\right)$$
+     Data riil membuktikan bahwa asing sebenarnya melakukan **net sell -Rp 3,41 Triliun** (Krisis Likuidasi Sejati).
+2. **Fenomena "False Bottom" (16 Okt vs 19 Okt 2026)**:
+   - Pada tanggal 16 Oktober, IHSG sempat tertahan di 5.185,11 dengan serapan kapitulasi awal.
+   - Namun pada 19 Oktober, IHSG kembali anjlok ke 4.996,61 (-3,64%) dengan net sell asing -Rp 2,28 Triliun.
+   - **Pertanyaan Pengguna:** *Mengapa setelah bottoming IHSG bisa turun lagi dan bagaimana user tahu kapan waktu yang tepat untuk mulai masuk?*
+   - **Jawaban Metodologis:**
+     - **Jangan Masuk di Fase `BOTTOMING`**: Fase ini hanyalah *initial absorption* (serapan satu kali yang belum tentu berlanjut).
+     - **Tunggu Status `CONFIRMED_BOTTOM`**: Sistem menyediakan proteksi otomatis 5 hari di fase `RECOVERY_TESTING`. Jika IHSG menembus level support (>2% breakdown) seperti pada 19 Oktober, sistem langsung membatalkan bottoming dan kembali ke status `CRASH`.
+     - **Waktu Terbaik Masuk Pasar**: Mulai akumulasi bertahap (*Dollar-Cost Averaging*) **hanya ketika status resmi berganti menjadi `CONFIRMED_BOTTOM`**.
+
+### C. Tombol Master "Sync" (Sinkronisasi Data Real-Time & Universal Purge Cache)
+
+Terletak di pojok kanan atas bilah navigasi (navbar) utama aplikasi:
+- **Fungsi Utama**:
+  - Mengosongkan seluruh lapisan cache aplikasi dalam 1 kali klik: In-Memory L1 (Python LRU), Redis L2, dan Cloudflare Edge CDN (`purge_everything`).
+  - Memicu pembaruan instan (*real-time revalidation*) untuk seluruh tab dan halaman aktif tanpa perlu merefresh browser secara manual.
+- **Komponen yang Tersinkronisasi**:
+  - **Foreign Exodus Radar (Beranda)**: Memuat ulang timeline, status pasar, dan broker penyebab krisis.
+  - **Rotasi Sektor & Macro State (`/foreign`)**: Menyelaraskan status makro IHSG, Relative Strength RRG 11 sektor, dan net foreign flow.
+  - **Daftar Pantau & Detail Saham (`/[ticker]`)**: Memperbarui status akumulasi/distribusi bandar dan foreign flow emiten.
+- **Indikator Tombol**:
+  - `Sync`: Kondisi siap digunakan (*idle*).
+  - `Syncing...` (dengan ikon berputar): Sedang membersihkan cache multi-tier dan mengambil data segar dari PostgreSQL.
+  - `Synced!` (latar hijau emerald): Sinkronisasi tuntas 100%.
+
+### D. Pencarian Cepat Emiten & Kartu Pantauan Pasar
 - **Pencarian Cepat Emiten**:
   - Gunakan kolom pencarian di bagian atas atau tekan shortcut keyboard `/` untuk membuka dialog pencarian cepat.
   - Masukkan 4 huruf kode saham (misal: `BBCA`, `BBRI`, `ASII`, `BREN`, `AMMN`).

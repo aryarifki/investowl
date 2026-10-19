@@ -15,6 +15,7 @@ import {
   ReferenceLine,
 } from "recharts";
 import { fmtRp, fmtRadarFlow, signedColor } from "@/lib/format";
+import { useAppStore } from "@/store/useAppStore";
 
 const fetcher = (url: string) => fetch(url).then((res) => {
   if (!res.ok) throw new Error("Gagal mengambil data radar");
@@ -71,7 +72,7 @@ export default function ForeignExodusRadar() {
     });
   };
 
-  const { data, error, isLoading } = useSWR<RadarData>(
+  const { data, error, isLoading, mutate: mutateRadar } = useSWR<RadarData>(
     "/api/forensic/foreign-exodus",
     fetcher,
     {
@@ -79,6 +80,23 @@ export default function ForeignExodusRadar() {
       dedupingInterval: 30000,
     }
   );
+
+  const lastSyncTimestamp = useAppStore((state) => state.lastSyncTimestamp);
+
+  // Sinkronisasi instan saat tombol Master Sync diklik
+  React.useEffect(() => {
+    if (lastSyncTimestamp > 0) {
+      mutateRadar();
+    }
+  }, [lastSyncTimestamp, mutateRadar]);
+
+  React.useEffect(() => {
+    const handleSyncEvent = () => {
+      mutateRadar();
+    };
+    window.addEventListener("investowl:sync", handleSyncEvent);
+    return () => window.removeEventListener("investowl:sync", handleSyncEvent);
+  }, [mutateRadar]);
 
   // Status Badge Configuration
   const stateConfig = useMemo(() => {

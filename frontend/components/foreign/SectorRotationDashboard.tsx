@@ -16,6 +16,7 @@ import {
   ReferenceLine,
 } from "recharts";
 import { fmtRp, fmtRadarFlow, signedColor } from "@/lib/format";
+import { useAppStore } from "@/store/useAppStore";
 
 const fetcher = (url: string) =>
   fetch(url).then((res) => {
@@ -175,6 +176,23 @@ export default function SectorRotationDashboard() {
       setTimeout(() => setIsRefreshing(false), 600);
     }
   };
+
+  const lastSyncTimestamp = useAppStore((state) => state.lastSyncTimestamp);
+
+  // Sinkronisasi instan saat tombol Master Sync diklik
+  useEffect(() => {
+    if (lastSyncTimestamp > 0) {
+      handleRefresh();
+    }
+  }, [lastSyncTimestamp]);
+
+  useEffect(() => {
+    const handleSyncEvent = () => {
+      handleRefresh();
+    };
+    window.addEventListener("investowl:sync", handleSyncEvent);
+    return () => window.removeEventListener("investowl:sync", handleSyncEvent);
+  }, []);
 
   // Smooth scroll into radar detail when a card is selected
   useEffect(() => {

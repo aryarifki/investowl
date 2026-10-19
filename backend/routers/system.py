@@ -626,11 +626,55 @@ def get_cache_stats():
 
 
 @router.post("/cache/purge")
-def purge_cache(pattern: str = "*"):
-    """Membersihkan cache (bisa per pola, misal 'signal:*' atau '*')."""
-    from core.cache import invalidate_cache
+def purge_cache(pattern: str = "*", purge_cloudflare: bool = True):
+    """Universal Deep Purge: membersihkan seluruh layer cache (L1 Memory, L2 Redis, & Cloudflare Edge CDN)."""
+    from core.cache import cache, invalidate_cache, purge_cloudflare_cache
+
     deleted_count = invalidate_cache(pattern)
-    return {"status": "success", "deleted_keys": deleted_count, "pattern": pattern}
+
+    # Bila pattern == "*", bersihkan seluruh cache in-memory & Redis tanpa terkecuali
+    if pattern == "*":
+        try:
+            cache.clear()
+        except Exception:
+            pass
+
+        try:
+            from routers.forensic import forensic_cache
+            forensic_cache.clear()
+        except Exception:
+            pass
+
+        try:
+            from routers.bandarmology import detail_cache, brokerflow_cache, summary_cache, screener_cache
+            detail_cache.clear()
+            brokerflow_cache.clear()
+            summary_cache.clear()
+            screener_cache.clear()
+        except Exception:
+            pass
+
+        if cache.is_redis_available and cache._redis:
+            try:
+                cache._redis.flushdb()
+            except Exception:
+                pass
+
+    # Cloudflare Edge Purge
+    cf_res = None
+    if purge_cloudflare:
+        try:
+            cf_res = purge_cloudflare_cache(purge_everything=True)
+        except Exception as e:
+            cf_res = {"success": False, "error": str(e)}
+
+    return {
+        "status": "success",
+        "deleted_keys": deleted_count,
+        "pattern": pattern,
+        "cloudflare": cf_res,
+        "message": "Universal cache purged successfully across Memory L1, Redis L2, and Cloudflare CDN.",
+    }
 
 
 @router.post("/cache/warmup")

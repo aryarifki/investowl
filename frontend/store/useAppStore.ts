@@ -24,6 +24,7 @@ interface AppState {
   minNetBuy: number;
   localWatchlist: string[];
   cacheLoading: CacheLoadingState;
+  lastSyncTimestamp: number;
 
   setTheme: (theme: "dark" | "light") => void;
   toggleTheme: () => void;
@@ -39,6 +40,7 @@ interface AppState {
   setMinNetBuy: (buy: number) => void;
   setLocalWatchlist: (list: string[]) => void;
   setCacheLoading: (state: Partial<CacheLoadingState> | boolean) => void;
+  triggerSync: () => void;
 }
 
 export const useAppStore = create<AppState>()(
@@ -64,6 +66,7 @@ export const useAppStore = create<AppState>()(
         progress: 0,
         isSuccess: false,
       },
+      lastSyncTimestamp: 0,
 
       setTheme: (theme) => set({ theme }),
       toggleTheme: () => set((state) => ({ theme: state.theme === "dark" ? "light" : "dark" })),
@@ -78,6 +81,7 @@ export const useAppStore = create<AppState>()(
       setMinEvents: (events) => set({ minEvents: events }),
       setMinNetBuy: (buy) => set({ minNetBuy: buy }),
       setLocalWatchlist: (list) => set({ localWatchlist: list }),
+      triggerSync: () => set({ lastSyncTimestamp: Date.now() }),
       setCacheLoading: (val) =>
         set((state) => {
           if (typeof val === "boolean") {
@@ -103,12 +107,13 @@ export const useAppStore = create<AppState>()(
       version: 2, // Reset data lama dari local storage agar selalu sync data terbaru
       storage: createJSONStorage(() => localStorage),
       partialize: (state) => {
-        // Mengecualikan analysisDate, isDateManual, sidebarOpen, dan cacheLoading dari local storage persistence
+        // Mengecualikan analysisDate, isDateManual, sidebarOpen, cacheLoading, dan lastSyncTimestamp dari local storage persistence
         const {
           sidebarOpen: _sidebarOpen,
           analysisDate: _analysisDate,
           isDateManual: _isDateManual,
           cacheLoading: _cacheLoading,
+          lastSyncTimestamp: _lastSyncTimestamp,
           ...rest
         } = state;
         return rest;
