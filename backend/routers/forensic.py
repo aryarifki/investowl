@@ -59,25 +59,36 @@ BROKER_NAME_MAP: Dict[str, str] = {
 
 
 def _evaluate_market_state(timeline: List[Dict[str, Any]]) -> str:
-    """Evaluasi status pasar menggunakan state machine v3.1:
+    """Evaluasi status pasar menggunakan state machine v3.2 (Quantitative Recalibration):
     NORMAL, WARNING, CRASH, BOTTOMING, RECOVERY_TESTING, CONFIRMED_BOTTOM.
     
-    Logika PRD v3.1:
-    - NORMAL: Daily Net Flow > -1 Trillion IDR.
-    - WARNING (Hidden Distribution): Cumulative 5-day Net Flow < -5 Trillion IDR, but IHSG drop < 3%, atau Daily Flow <= -1T.
-    - CRASH (Forced Liquidation): Any single day where Daily Net Flow <= -5 Trillion IDR (outflow), with crash latch-on.
-    - BOTTOMING (Capitulation Trigger): After a CRASH state, 2 consecutive positive days with institutional conviction
-      (threshold >= max(1.0T, 3% * cumulative_exodus)) and either climactic absorption (>= 5.0T) or price stabilization (close >= prev * 0.99).
-    - RECOVERY_TESTING (Post-Bottoming Validation): 5 trading days monitoring window.
-      IHSG must hold above bottom price (>2% buffer). Cumulative net flow must reach threshold (>= 5% of original exodus).
-      If price breaks support, triggers FALSE BOTTOM (returns to CRASH with restored memory).
-    - CONFIRMED_BOTTOM: Successfully completed 5 days recovery testing with sufficient institutional inflow and price holding.
+    Logika PRD v3.2 (Data-Driven Calibration):
+    - NORMAL: Daily Net Flow > -1.0 Trillion IDR (~85% hari bursa).
+    - WARNING: Cumulative 5-day Net Flow <= -3.0 Trillion IDR (Hidden Distribution), atau Daily Flow <= -1.0 Trillion IDR (P15 outflow).
+    - CRASH (Forced Liquidation / Panic):
+      * Single-day massive outflow <= -2.50 Trillion IDR (P3 extreme outflow), ATAU
+      * Cumulative 3-day outflow <= -3.00 Trillion IDR (Slow Bleed Crisis),
+      keduanya mengaktifkan crash latch-on sampai terjadi konfirmasi pemulihan institusional.
+    - BOTTOMING (Capitulation Trigger): Setelah CRASH, 2 hari berturut-turut positif dengan institutional conviction
+      (threshold >= max(300 Miliar IDR, 3% * cumulative_exodus)) dan salah satu dari:
+      * Climactic Absorption (>= +1.20 Trillion IDR / P99 inflow), ATAU
+      * Price Stabilization (close >= prev * 0.99).
+    - RECOVERY_TESTING (Post-Bottoming Validation): Jendela pengawasan 5 hari perdagangan bursa.
+      IHSG harus bertahan di atas level bottoming (toleransi support breakdown 2%).
+      Kumulatif aliran dana pemulihan harus mencapai minimal 5% dari total eksodus krisis.
+      Jika jebol support, memicu FALSE BOTTOM (kembali ke CRASH dengan memori eksodus dipulihkan penuh).
+    - CONFIRMED_BOTTOM: Berhasil melewati 5 hari pengujian pemulihan dengan aliran dana institusional memadai dan harga bertahan.
     """
     if not timeline:
         return "NORMAL"
 
-    # 1 unit patokan = 1 Triliun IDR (1e12). Hardcoded untuk mencegah time bomb false crash saat pasar tenang.
-    unit = 1e12
+    # Ambang batas terkalibrasi secara kuantitatif (Distribusi Statis 1.031 Hari Bursa)
+    CRASH_1D_THRESHOLD = -2.50 * 1e12       # P3 (~3% hari terburuk / genuine crisis)
+    CRASH_3D_THRESHOLD = -3.00 * 1e12       # 3-day cumulative crash (slow bleed crisis)
+    WARNING_1D_THRESHOLD = -1.00 * 1e12     # P15 (~15% hari tekanan jual signifikan)
+    WARNING_5D_THRESHOLD = -3.00 * 1e12     # 5-day cumulative hidden distribution
+    CONVICTION_FLOOR = 300_000_000_000      # 300 Miliar IDR (selektif, hindari false bottoming)
+    CLIMACTIC_THRESHOLD = 1.20 * 1e12       # P99 (1% hari akumulasi terbaik)
 
     in_crash_mode = False
     consec_positive = 0
@@ -95,14 +106,19 @@ def _evaluate_market_state(timeline: List[Dict[str, Any]]) -> str:
         flow = row["daily_flow"]
         ihsg = row["ihsg_close"]
 
-        # Hitung aliran 5 hari dan persentase perubahan IHSG 5 hari
-        start_idx = max(0, i - 4)
-        flow_5d = sum(r["daily_flow"] for r in timeline[start_idx : i + 1])
-        base_ihsg = timeline[start_idx]["ihsg_close"]
+        # Hitung aliran kumulatif 3 hari (slow bleed) dan 5 hari (hidden distribution)
+        start_3d = max(0, i - 2)
+        flow_3d = sum(r["daily_flow"] for r in timeline[start_3d : i + 1])
+
+        start_5d = max(0, i - 4)
+        flow_5d = sum(r["daily_flow"] for r in timeline[start_5d : i + 1])
+        base_ihsg = timeline[start_5d]["ihsg_close"]
         ihsg_drop_5d = ((ihsg - base_ihsg) / base_ihsg) * 100.0 if base_ihsg > 0 else 0.0
 
+        is_crash_trigger = (flow <= CRASH_1D_THRESHOLD) or (flow_3d <= CRASH_3D_THRESHOLD)
+
         # Lacak akumulasi eksodus modal asing selama mode crash aktif
-        if flow <= (-5.0 * unit):
+        if is_crash_trigger:
             in_crash_mode = True
             cumulative_exodus += flow
         elif in_crash_mode and flow < 0:
@@ -113,8 +129,8 @@ def _evaluate_market_state(timeline: List[Dict[str, Any]]) -> str:
         else:
             consec_positive = 0
 
-        # Prioritas 1: CRASH (single day massive outflow <= -5 unit)
-        if flow <= (-5.0 * unit):
+        # Prioritas 1: CRASH (single day massive outflow <= -2.5T atau cumulative 3-day <= -3.0T)
+        if is_crash_trigger:
             state = "CRASH"
             recovery_test_counter = 0
             cumulative_recovery_flow = 0.0
@@ -149,12 +165,12 @@ def _evaluate_market_state(timeline: List[Dict[str, Any]]) -> str:
         # Prioritas 3: BOTTOMING (setelah krisis, 2 hari positif dengan conviction & absorpsi/stabilisasi)
         elif in_crash_mode and consec_positive >= 2:
             prev_flow = timeline[i - 1]["daily_flow"] if i > 0 else 0.0
-            conviction_thresh = max(1.0 * unit, 0.03 * abs(cumulative_exodus))
+            conviction_thresh = max(CONVICTION_FLOOR, 0.03 * abs(cumulative_exodus))
             has_conviction = (flow >= conviction_thresh) or ((flow + prev_flow) >= 2.0 * conviction_thresh)
 
-            # Dual-path konfirmasi: Climactic Absorption (>= 5T) atau Price Stabilization (close >= prev * 0.99)
+            # Dual-path konfirmasi: Climactic Absorption (>= 1.2T) atau Price Stabilization (close >= prev * 0.99)
             prev_ihsg = timeline[i - 1]["ihsg_close"] if i > 0 else ihsg
-            is_climactic_absorption = flow >= (5.0 * unit)
+            is_climactic_absorption = flow >= CLIMACTIC_THRESHOLD
             price_stabilizing = (ihsg >= prev_ihsg * 0.99)
 
             if has_conviction and (is_climactic_absorption or price_stabilizing):
@@ -168,12 +184,12 @@ def _evaluate_market_state(timeline: List[Dict[str, Any]]) -> str:
         elif in_crash_mode:
             # Tetap terkunci di status CRASH selama krisis belum terkonfirmasi pulih
             state = "CRASH"
-        # Prioritas 4: WARNING (distribusi tersembunyi akumulasi 5 hari <= -5 unit, penurunan IHSG < 3%)
-        elif flow_5d <= (-5.0 * unit) and abs(ihsg_drop_5d) < 3.0:
+        # Prioritas 4: WARNING (distribusi tersembunyi akumulasi 5 hari <= -3.0T, penurunan IHSG < 3%)
+        elif flow_5d <= WARNING_5D_THRESHOLD and abs(ihsg_drop_5d) < 3.0:
             state = "WARNING"
-        elif flow <= (-1.0 * unit):
+        elif flow <= WARNING_1D_THRESHOLD:
             state = "WARNING"
-        # Prioritas 5: NORMAL (Daily Net Flow > -1 unit)
+        # Prioritas 5: NORMAL (Daily Net Flow > -1.0T)
         else:
             state = "NORMAL"
 

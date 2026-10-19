@@ -70,43 +70,51 @@ def test_evaluate_market_state_unit_logic():
 
     # 3. Crash followed by weak noise (+0.1T, +0.2T) -> must reject bottoming and remain CRASH
     timeline_noise = [
-        {"daily_flow": -10e12, "ihsg_close": 6000.0},  # CRASH (-10T)
-        {"daily_flow": -2e12, "ihsg_close": 5900.0},   # CRASH continues
-        {"daily_flow": 0.1e12, "ihsg_close": 5850.0},  # noise buyback 1
-        {"daily_flow": 0.2e12, "ihsg_close": 5800.0},  # noise buyback 2 (fails conviction)
+        {"daily_flow": -3.0e12, "ihsg_close": 6000.0},  # CRASH (-3.0T single day <= -2.5T)
+        {"daily_flow": -1.0e12, "ihsg_close": 5900.0},  # CRASH continues
+        {"daily_flow": 0.1e12, "ihsg_close": 5850.0},   # noise buyback 1
+        {"daily_flow": 0.2e12, "ihsg_close": 5800.0},   # noise buyback 2 (fails conviction 300B)
     ]
     assert _evaluate_market_state(timeline_noise) == "CRASH"
 
-    # 4. Crash followed by Climactic Whale Absorption (+0.22T, +12.08T) -> BOTTOMING
+    # 4. Crash followed by Climactic Whale Absorption (+0.35T, +1.25T) -> BOTTOMING
     timeline_climactic = [
-        {"daily_flow": -35e12, "ihsg_close": 6036.0},  # Massive crash
-        {"daily_flow": -5e12, "ihsg_close": 6093.0},   # Continued selling
-        {"daily_flow": 0.22e12, "ihsg_close": 5863.0}, # Day 1 (+0.22T)
-        {"daily_flow": 12.08e12, "ihsg_close": 5185.0}, # Day 2 (+12.08T climactic absorption)
+        {"daily_flow": -3.5e12, "ihsg_close": 6036.0},  # Massive crash
+        {"daily_flow": -0.5e12, "ihsg_close": 6093.0},  # Continued selling
+        {"daily_flow": 0.35e12, "ihsg_close": 5863.0},  # Day 1 (+0.35T >= 300B)
+        {"daily_flow": 1.25e12, "ihsg_close": 5185.0},  # Day 2 (+1.25T climactic absorption >= 1.20T)
     ]
     assert _evaluate_market_state(timeline_climactic) == "BOTTOMING"
 
     # 5. False Bottom: Climactic Absorption followed by Break Support (-3.6%) -> Returns to CRASH!
     timeline_false_bottom = [
-        {"daily_flow": -35e12, "ihsg_close": 6036.0},
-        {"daily_flow": 0.22e12, "ihsg_close": 5863.0},
-        {"daily_flow": 12.08e12, "ihsg_close": 5185.11}, # BOTTOMING
-        {"daily_flow": 0.37e12, "ihsg_close": 4996.61},  # Break support > 2% -> FALSE BOTTOM!
+        {"daily_flow": -3.5e12, "ihsg_close": 6036.0},
+        {"daily_flow": 0.35e12, "ihsg_close": 5863.0},
+        {"daily_flow": 1.25e12, "ihsg_close": 5185.11}, # BOTTOMING
+        {"daily_flow": 0.20e12, "ihsg_close": 4996.61}, # Break support > 2% -> FALSE BOTTOM!
     ]
     assert _evaluate_market_state(timeline_false_bottom) == "CRASH"
     assert timeline_false_bottom[2]["market_state"] == "BOTTOMING"
     assert timeline_false_bottom[3]["market_state"] == "CRASH"
 
-    # 6. Successful Recovery Testing -> CONFIRMED_BOTTOM
+    # 6. Slow Bleed Crisis: 3-day cumulative outflow <= -3.0T triggers CRASH
+    timeline_slow_bleed = [
+        {"daily_flow": -1.1e12, "ihsg_close": 6100.0},
+        {"daily_flow": -0.9e12, "ihsg_close": 6050.0},
+        {"daily_flow": -1.2e12, "ihsg_close": 6000.0},  # Sum 3-day = -3.2T <= -3.0T -> CRASH!
+    ]
+    assert _evaluate_market_state(timeline_slow_bleed) == "CRASH"
+
+    # 7. Successful Recovery Testing -> CONFIRMED_BOTTOM
     timeline_confirmed = [
-        {"daily_flow": -10e12, "ihsg_close": 6000.0},   # CRASH (-10T)
-        {"daily_flow": 1.2e12, "ihsg_close": 5950.0},   # Day 1
-        {"daily_flow": 1.5e12, "ihsg_close": 5980.0},   # Day 2 -> BOTTOMING (exodus = 10T, 5% = 0.5T)
-        {"daily_flow": 0.2e12, "ihsg_close": 6000.0},   # Recovery Day 1 (RECOVERY_TESTING)
-        {"daily_flow": 0.3e12, "ihsg_close": 6020.0},   # Recovery Day 2 (RECOVERY_TESTING)
-        {"daily_flow": 0.2e12, "ihsg_close": 6030.0},   # Recovery Day 3 (RECOVERY_TESTING)
-        {"daily_flow": 0.2e12, "ihsg_close": 6040.0},   # Recovery Day 4 (RECOVERY_TESTING)
-        {"daily_flow": 0.2e12, "ihsg_close": 6050.0},   # Recovery Day 5 -> CONFIRMED_BOTTOM!
+        {"daily_flow": -3.0e12, "ihsg_close": 6000.0},   # CRASH (-3.0T)
+        {"daily_flow": 0.4e12, "ihsg_close": 5950.0},   # Day 1
+        {"daily_flow": 0.5e12, "ihsg_close": 5980.0},   # Day 2 -> BOTTOMING (exodus = 3T, 5% = 0.15T)
+        {"daily_flow": 0.1e12, "ihsg_close": 6000.0},   # Recovery Day 1 (RECOVERY_TESTING)
+        {"daily_flow": 0.1e12, "ihsg_close": 6020.0},   # Recovery Day 2 (RECOVERY_TESTING)
+        {"daily_flow": 0.1e12, "ihsg_close": 6030.0},   # Recovery Day 3 (RECOVERY_TESTING)
+        {"daily_flow": 0.1e12, "ihsg_close": 6040.0},   # Recovery Day 4 (RECOVERY_TESTING)
+        {"daily_flow": 0.1e12, "ihsg_close": 6050.0},   # Recovery Day 5 -> CONFIRMED_BOTTOM!
     ]
     assert _evaluate_market_state(timeline_confirmed) == "CONFIRMED_BOTTOM"
     assert timeline_confirmed[2]["market_state"] == "BOTTOMING"

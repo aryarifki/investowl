@@ -167,13 +167,13 @@ DB_SECTOR_TO_CODE = {meta["db_sector"]: code for code, meta in SECTOR_META.items
 
 # Thresholds konfigurasi Foreign Exodus Radar sektor (mencegah magic numbers)
 SECTOR_RADAR_THRESHOLDS = {
-    "EXODUS_1D": -300_000_000_000,
-    "EXODUS_5D": -600_000_000_000,
-    "HIDDEN_DIST_5D": -150_000_000_000,
-    "INFLOW_SURGE_1D": 80_000_000_000,
-    "INFLOW_SURGE_COMBO_1D": 40_000_000_000,
-    "INFLOW_SURGE_COMBO_5D": 60_000_000_000,
-    "BOTTOMING_1D": 15_000_000_000,
+    "EXODUS_1D": -250_000_000_000,      # -250 Miliar IDR (P95 outflow sektor besar)
+    "EXODUS_5D": -500_000_000_000,      # -500 Miliar IDR (P90 outflow 5D)
+    "HIDDEN_DIST_5D": -150_000_000_000, # -150 Miliar IDR
+    "INFLOW_SURGE_1D": 80_000_000_000,  # +80 Miliar IDR
+    "INFLOW_SURGE_COMBO_1D": 40_000_000_000, # +40 Miliar IDR
+    "INFLOW_SURGE_COMBO_5D": 60_000_000_000, # +60 Miliar IDR
+    "BOTTOMING_1D": 15_000_000_000,     # +15 Miliar IDR
     "RET_HIDDEN_DIST_5D": -0.8,
     "RET_HIDDEN_DIST_PEAK_5D": -0.5,
     "RET_BOTTOMING_20D": -3.0,

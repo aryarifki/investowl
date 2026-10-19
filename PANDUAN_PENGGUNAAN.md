@@ -180,25 +180,25 @@ Metodologi ini menjamin bahwa setiap Rupiah aliran dana asing tertimbang secara 
 
 ### B. Studi Kasus Riil Pasar Modal Indonesia (Pedoman Metodologi)
 
-Model State Machine v3.1 dibangun berdasarkan audit empiris terhadap peristiwa nyata di Bursa Efek Indonesia pada Oktober 2026:
+Model State Machine v3.2 dibangun berdasarkan audit empiris terhadap peristiwa nyata di Bursa Efek Indonesia pada Oktober 2026 dengan kalibrasi persentil kuantitatif:
 
-#### 1. Kasus MSCI Crash Rebalancing (2 Oktober 2026)
-* **Kondisi Pasar:** Asing melepas volume raksasa (-35,04 miliar lembar saham).
-* **Evaluasi Sistem:** Aliran modal asing riil keluar melebihi batas $-5\text{ Triliun IDR}$.
-* **Respon State Machine:** Sistem secara akurat memicu status **`CRASH`** dan mengaktifkan kunci krisis (*crash latch-on*), memperingatkan pengguna untuk tidak menyentuh pasar (*Cash is King*).
+#### 1. Kasus MSCI Crash Rebalancing & Slow Bleed (2 Oktober 2026)
+* **Kondisi Pasar:** Asing melepas likuiditas secara bertahap (30 Sep: -1,55 T, 1 Okt: -0,24 T, 2 Okt: -1,32 T).
+* **Evaluasi Sistem:** Aliran kumulatif 3 hari menembus **-3,11 Triliun IDR** ($\le -3,00\text{ Triliun IDR}$).
+* **Respon State Machine v3.2:** Sistem secara akurat memicu pemicu krisis **`Cumulative 3-Day Crash`** dan mengaktifkan kunci krisis (*crash latch-on*), mengunci status pada **`CRASH`** sepanjang masa likuidasi 6–9 Oktober untuk memperingatkan pengguna bahwa pasar berada dalam krisis likuidasi bertahap (*Slow Bleed Crisis*).
 
-#### 2. Kasus Anomali GOTO & Fatamorgana +12T (16 Oktober 2026)
+#### 2. Kasus Anomali GOTO & Kapitulasi Ekstrem -3.41T (16 Oktober 2026)
 * **Kondisi Pasar:** 
   - GOTO (saham seharga Rp 25/lembar) mencatat pembelian bersih asing sebesar **+11,89 Miliar lembar saham**.
   - Di sisi lain, saham *big-cap* perbankan penggerak indeks dilepas asing secara masif: BBCA (-Rp 2,32 T), BBRI (-Rp 1,70 T), dan BMRI (-Rp 1,40 T).
 * **Perbandingan Metodologi:**
   - *Metode Volume Mentah (Flawed):* Menghitung seolah-olah terjadi akumulasi asing kolosal **+Rp 12,08 Triliun** (karena lembar saham GOTO dikalikan 1.000).
-  - *Metode Value-Weighted (Investowl v3.1):* Menghitung nilai transaksi riil: 11,89 miliar lembar GOTO $\times$ Rp 25 hanya bernilai **+Rp 297 Miliar**, sehingga total seluruh pasar sebenarnya adalah **Net Sell -Rp 3,41 Triliun**.
-* **Pelajaran Metodologi:** IHSG longsor ke 5.185 bukan karena "asing beli tapi harga turun", melainkan karena **asing memang sedang melakukan eksodus likuiditas riil** dari saham-saham berbobot besar.
+  - *Metode Value-Weighted (Investowl v3.2):* Menghitung nilai transaksi riil: 11,89 miliar lembar GOTO $\times$ Rp 25 hanya bernilai **+Rp 297 Miliar**, sehingga total seluruh pasar sebenarnya adalah **Net Sell -Rp 3,41 Triliun**.
+* **Respon State Machine v3.2:** Karena arus keluar harian mencapai **-3,41 Triliun IDR** ($\le -2,50\text{ Triliun IDR}$ / P3 Outflow), sistem mendeteksi hari kapitulasi sejati (*Capitulation Crash*) di mana IHSG anjlok -11,57% ke level 5.185.
 
 #### 3. Kasus False Bottom Breakdown (19 Oktober 2026)
 * **Kondisi Pasar:** IHSG anjlok -3.6% dari level 5.185 ke 4.996 dengan net flow asing harian -Rp 2,28 T.
-* **Respon Anti-Amnesia State Machine v3.1:**
+* **Respon Anti-Amnesia State Machine v3.2:**
   - Karena IHSG jebol menembus batas bawah toleransi 2% dari titik bottoming ($4.996 < 5.185 \times 0.98 = 5.081$), algoritma langsung mendeteksi **FALSE BOTTOM**.
   - Status pasar seketika dipulangkan ke **`CRASH`**, memori total eksodus dipulihkan penuh (`cumulative_exodus`), dan indikator konsekutif direset untuk mencegah sinyal beli prematur.
 

@@ -4,6 +4,27 @@ Seluruh perubahan penting pada proyek **Re-Tracker (The Investowl)** didokumenta
 
 ---
 
+## [1.9.1] - 2026-10-19
+
+### 🦉 Quantitative Threshold Recalibration & Cumulative 3-Day Crash Trigger (State Machine v3.2)
+
+Rekalibrasi ambang batas kuantitatif berbasis distribusi empiris 1.031 hari perdagangan bursa (2022 s.d. 19 Oktober 2026) guna mengeliminasi risiko *false alarm alert fatigue* dan penambahan pemicu *Cumulative 3-Day Crash* untuk mendeteksi krisis *slow bleed*.
+
+#### Ditambahkan (Added)
+- **Pemicu Krisis Kumulatif 3-Hari (*Cumulative 3-Day Slow Bleed Crash*)**:
+  - Mendeteksi krisis likuidasi bertahap di mana tekanan jual tidak langsung menyentuh ekstrem satu hari, namun arus keluar 3 hari berturut-turut menembus $\le -3.00\text{ Triliun IDR}$ (seperti pada pemicu MSCI Downgrade 30 Sep s.d. 2 Okt 2026: -3.11 T).
+- **Rekalibrasi Ambang Batas Berbasis Persentil Riil (Statistically Sound)**:
+  - **`CRASH_1D_THRESHOLD`**: Dipatok pada **`-2.50 Triliun IDR`** (P3, $\sim 3\%$ hari bursa terburuk / 8 hari per tahun), hanya memicu pada peristiwa kepanikan dan kapitulasi sejati (misal: 16 Okt 2026 sebesar -3.41 T).
+  - **`WARNING_1D_THRESHOLD`**: Dipatok pada **`-1.00 Triliun IDR`** (P15, $\sim 15\%$ hari tekanan jual institusi / 37 hari per tahun).
+  - **`WARNING_5D_THRESHOLD`**: Dipatok pada **`-3.00 Triliun IDR`** (akumulasi 5 hari saat IHSG tertahan $< 3\%$, indikator *hidden distribution* riil).
+  - **`CONVICTION_FLOOR`**: Dinaikkan menjadi **`300 Miliar IDR`** (P75 inflow hari normal) untuk menyaring *noise* pembelian kecil dan mencegah *false bottoming*.
+  - **`CLIMACTIC_THRESHOLD`**: Ditetapkan pada **`+1.20 Triliun IDR`** (P99 inflow, 1% hari akumulasi terbaik).
+- **Penyelarasan Ambang Batas Sektoral (`SECTOR_RADAR_THRESHOLDS`)**:
+  - `EXODUS_1D`: Disesuaikan menjadi **`-250 Miliar IDR`** (P95 outflow sektoral).
+  - `EXODUS_5D`: Disesuaikan menjadi **`-500 Miliar IDR`** (P90 outflow 5 hari sektoral).
+
+---
+
 ## [1.9.0] - 2026-10-19
 
 ### 🦉 Foreign Exodus Radar State Machine v3.1, Value-Weighted Flow (VWAP) & Macro-Sector Synchronization
