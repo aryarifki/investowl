@@ -13,7 +13,7 @@ def test_foreign_exodus_radar_endpoint():
 
     # Schema validation
     assert "market_state" in data
-    assert data["market_state"] in ["NORMAL", "WARNING", "CRASH", "BOTTOMING"]
+    assert data["market_state"] in ["NORMAL", "WARNING", "CRASH", "BOTTOMING", "RECOVERY_TESTING", "CONFIRMED_BOTTOM"]
     assert "ihsg_current" in data
     assert isinstance(data["ihsg_current"], (int, float))
     assert "ihsg_change_pct" in data
@@ -30,7 +30,7 @@ def test_foreign_exodus_radar_endpoint():
     assert "daily_flow" in first_item
     assert "cumulative_flow" in first_item
     assert "market_state" in first_item
-    assert first_item["market_state"] in ["NORMAL", "WARNING", "CRASH", "BOTTOMING"]
+    assert first_item["market_state"] in ["NORMAL", "WARNING", "CRASH", "BOTTOMING", "RECOVERY_TESTING", "CONFIRMED_BOTTOM"]
 
     # Culprit brokers validation
     assert "culprit_brokers" in data
@@ -44,19 +44,17 @@ def test_foreign_exodus_radar_endpoint():
         assert "net_sell_idr" in first_broker
         assert first_broker["net_sell_idr"] <= 0
 
-    # Specifically test MSCI crash date 2026-10-02
+    # Specifically test MSCI crash date 2026-10-02 (true value-weighted outflow)
     oct2_rows = [p for p in data["timeline"] if p["date"] == "2026-10-02"]
     if oct2_rows:
         oct2 = oct2_rows[0]
-        # Inverted math must produce negative flow for foreign selling exodus
         assert oct2["daily_flow"] < 0
-        # Oct 2nd outflow was ~35.04 Trillion IDR (-3.504e13)
-        assert oct2["daily_flow"] <= -30.0e12
+        assert oct2["daily_flow"] <= -1.0e12  # True value-weighted outflow in Trillions IDR
         assert oct2["cumulative_flow"] < 0
 
 
 def test_evaluate_market_state_unit_logic():
-    """Unit test individual state machine transitions for v2.5 algorithm."""
+    """Unit test individual state machine transitions for v3.1 algorithm."""
     from routers.forensic import _evaluate_market_state
 
     # 1. Empty timeline -> NORMAL
@@ -88,13 +86,32 @@ def test_evaluate_market_state_unit_logic():
     ]
     assert _evaluate_market_state(timeline_climactic) == "BOTTOMING"
 
-    # 5. Crash followed by Price Stabilization with Conviction (> 1T, price steady) -> BOTTOMING
-    timeline_stabilization = [
-        {"daily_flow": -6e12, "ihsg_close": 6200.0},   # CRASH
-        {"daily_flow": 1.2e12, "ihsg_close": 6150.0},  # Day 1
-        {"daily_flow": 1.5e12, "ihsg_close": 6180.0},  # Day 2 (> prev close, conviction met)
+    # 5. False Bottom: Climactic Absorption followed by Break Support (-3.6%) -> Returns to CRASH!
+    timeline_false_bottom = [
+        {"daily_flow": -35e12, "ihsg_close": 6036.0},
+        {"daily_flow": 0.22e12, "ihsg_close": 5863.0},
+        {"daily_flow": 12.08e12, "ihsg_close": 5185.11}, # BOTTOMING
+        {"daily_flow": 0.37e12, "ihsg_close": 4996.61},  # Break support > 2% -> FALSE BOTTOM!
     ]
-    assert _evaluate_market_state(timeline_stabilization) == "BOTTOMING"
+    assert _evaluate_market_state(timeline_false_bottom) == "CRASH"
+    assert timeline_false_bottom[2]["market_state"] == "BOTTOMING"
+    assert timeline_false_bottom[3]["market_state"] == "CRASH"
+
+    # 6. Successful Recovery Testing -> CONFIRMED_BOTTOM
+    timeline_confirmed = [
+        {"daily_flow": -10e12, "ihsg_close": 6000.0},   # CRASH (-10T)
+        {"daily_flow": 1.2e12, "ihsg_close": 5950.0},   # Day 1
+        {"daily_flow": 1.5e12, "ihsg_close": 5980.0},   # Day 2 -> BOTTOMING (exodus = 10T, 5% = 0.5T)
+        {"daily_flow": 0.2e12, "ihsg_close": 6000.0},   # Recovery Day 1 (RECOVERY_TESTING)
+        {"daily_flow": 0.3e12, "ihsg_close": 6020.0},   # Recovery Day 2 (RECOVERY_TESTING)
+        {"daily_flow": 0.2e12, "ihsg_close": 6030.0},   # Recovery Day 3 (RECOVERY_TESTING)
+        {"daily_flow": 0.2e12, "ihsg_close": 6040.0},   # Recovery Day 4 (RECOVERY_TESTING)
+        {"daily_flow": 0.2e12, "ihsg_close": 6050.0},   # Recovery Day 5 -> CONFIRMED_BOTTOM!
+    ]
+    assert _evaluate_market_state(timeline_confirmed) == "CONFIRMED_BOTTOM"
+    assert timeline_confirmed[2]["market_state"] == "BOTTOMING"
+    assert timeline_confirmed[3]["market_state"] == "RECOVERY_TESTING"
+    assert timeline_confirmed[7]["market_state"] == "CONFIRMED_BOTTOM"
 
 
 def test_refresh_forensic_cache_endpoint():

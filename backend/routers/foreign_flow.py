@@ -181,7 +181,13 @@ SECTOR_RADAR_THRESHOLDS = {
 }
 
 
-def _evaluate_sector_foreign_state(net_1d: float, net_5d: float, ret_5d: float, ret_20d: float) -> tuple[str, str]:
+def _evaluate_sector_foreign_state(
+    net_1d: float, 
+    net_5d: float, 
+    ret_5d: float, 
+    ret_20d: float,
+    macro_state: str = "NORMAL"
+) -> tuple[str, str]:
     """
     Evaluasi status aksi modal asing pada sektor mengadopsi logika Foreign Exodus Radar:
     - SECTOR EXODUS: Outflow masif dengan pelemahan harga indeks.
@@ -203,7 +209,10 @@ def _evaluate_sector_foreign_state(net_1d: float, net_5d: float, ret_5d: float, 
     if (net_1d >= t["INFLOW_SURGE_COMBO_1D"] and net_5d >= t["INFLOW_SURGE_COMBO_5D"]) or (net_1d >= t["INFLOW_SURGE_1D"]):
         return "INFLOW SURGE", "Serbuan Akumulasi Modal Asing (Inflow Kuat)"
 
+    # Sektor hanya boleh konfirmasi BOTTOMING jika pasar makro tidak sedang CRASH aktif, ATAU sektor memiliki net buy kuat
     if (ret_20d <= t["RET_BOTTOMING_20D"] or ret_5d <= t["RET_BOTTOMING_5D"]) and net_1d >= t["BOTTOMING_1D"]:
+        if macro_state in ("CRASH", "RECOVERY_TESTING") and net_1d < t["INFLOW_SURGE_COMBO_1D"]:
+            return "NORMAL", "Rebound Spekulatif Sektoral (Pasar Makro Masih Tertekan)"
         return "BOTTOMING", "Kapitulasi Selesai: Asing Mulai Serok Bawah"
 
     if net_1d > 0:
@@ -359,6 +368,15 @@ def get_sector_rotation_summary(response: Response, db: Session = Depends(get_db
     ihsg_ret_1d = round(((ihsg_now / ihsg_prev) - 1) * 100, 2) if ihsg_prev else 0.0
     ihsg_val = float(pivot_value.loc[latest_date, "COMPOSITE"]) if "COMPOSITE" in pivot_value.columns else 0.0
 
+    # 3. Ambil status makro IHSG terkini dari Foreign Exodus Radar untuk sinkronisasi menyeluruh
+    macro_market_state = "NORMAL"
+    try:
+        from routers.forensic import get_foreign_exodus_radar
+        macro_radar = get_foreign_exodus_radar(days=45, db=db)
+        macro_market_state = macro_radar.get("market_state", "NORMAL")
+    except Exception as e:
+        logger.warning(f"[SectorRotation] Failed to get macro foreign exodus state: {e}")
+
     sectors_list = []
     total_sector_val = 0.0
     total_foreign_net_1d = 0.0
@@ -403,7 +421,9 @@ def get_sector_rotation_summary(response: Response, db: Session = Depends(get_db
         fn_1d, fn_5d, fn_20d = ff_by_db_sector.get(db_sec, (0.0, 0.0, 0.0))
         total_foreign_net_1d += fn_1d
 
-        f_state, f_label = _evaluate_sector_foreign_state(fn_1d, fn_5d, ret_5d, ret_20d)
+        f_state, f_label = _evaluate_sector_foreign_state(
+            fn_1d, fn_5d, ret_5d, ret_20d, macro_state=macro_market_state
+        )
 
         # Emiten penggerak real-time (likuiditas turnover terbesar hari bursa terkini)
         dynamic_top = top_tickers_by_db_sector.get(db_sec)
@@ -446,7 +466,9 @@ def get_sector_rotation_summary(response: Response, db: Session = Depends(get_db
             "close": ihsg_now,
             "ret_1d": ihsg_ret_1d,
             "value": ihsg_val,
+            "market_state": macro_market_state,
         },
+        "macro_market_state": macro_market_state,
         "total_sector_value": total_sector_val,
         "total_foreign_net_1d": total_foreign_net_1d,
         "sectors": sectors_list,

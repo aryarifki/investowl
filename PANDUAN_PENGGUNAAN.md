@@ -36,8 +36,28 @@ Platform Re-Tracker mengusung prinsip **Akses Terbuka (Guest Mode)** ramah pengg
 
 Halaman utama dirancang untuk memberikan tinjauan pasar secara instan (*bird's-eye view*) dengan latensi muat awal **0 ms**:
 
+### A. Foreign Exodus Radar (Market Regime Engine v3.1)
+Komponen intelijen makro utama di bagian atas beranda yang memantau aliran modal asing agregat terhadap pergerakan IHSG untuk mendeteksi siklus pasar:
+- **Metrik Utama**:
+  - **Status Pasar Saat Ini (*Market State*)**: Menampilkan salah satu dari 6 status siklus pasar hasil evaluasi algoritma v3.1.
+  - **IHSG Terkini & Perubahan Harian**: Level indeks komposit dan persentase perubahan harian.
+  - **Grafik Area Arus Kumulatif**: Visualisasi tren akumulasi (area hijau zamrud saat positif) atau distribusi (area merah mawar saat negatif) sepanjang 45 hari perdagangan.
+  - **Top 5 Culprit Brokers**: Broker sekuritas asing dengan nilai penjualan bersih terbesar hari ini (pelaku utama eksodus).
+  - **Tabel Riwayat Harian Dinamis**: Menyajikan riwayat tanggal, status pasar harian, IHSG penutupan, Net Flow asing harian, dan aliran kumulatif.
+
+#### 📊 6 Status Siklus Pasar (Market State Machine v3.1):
+| State | Badge UI | Warna | Makna Pasar | Rekomendasi Aksi Investor |
+|---|---|---|---|---|
+| **NORMAL** | `NORM` | 🟢 Hijau Zamrud | Aliran modal asing stabil / akumulasi sehat (> -1T/hari). | *Normal Trading / Accumulation*. Manfaatkan sinyal AI di halaman `/signal`. |
+| **WARNING** | `WARN` | 🟡 Kuning Amber | Distribusi asing tersembunyi (outflow 5 hari $\le -5\text{T}$ tapi IHSG belum anjlok, atau outflow harian $\le -1\text{T}$). | *Be Cautious*. Perketat Stop Loss, kurangi margin, hindari mengejar harga atas. |
+| **CRASH** | `CRASH` | 🔴 Merah Mawar | Eksodus modal masif dan likuidasi paksa (outflow harian $\le -5\text{T}$). Sistem mengunci mode krisis (*latched*). | *Cash is King / Stay Away*. Jangan melakukan *bottom fishing* menangkap pisau jatuh. |
+| **BOTTOMING** | `BOTTOM` | 🟠 Oranye Cerah | Sinyal serap kapitulasi awal: 2 hari positif beruntun dengan *institutional conviction* pasca-CRASH. | *Watch & Wait*. Masuk sangat terbatas (maks 20-30% alokasi) khusus investor agresif. |
+| **RECOVERY_TESTING** | `TEST` | 🟡 Kuning Emas | Pengawasan ketat 5 hari bursa pasca-BOTTOMING untuk menguji ketahanan level support (>2% toleransi). | *Observe Patience*. Amati apakah level support IHSG bertahan dan inflow berlanjut. |
+| **CONFIRMED_BOTTOM** | `CONFIRM` | 🟢 Hijau Tua | Bottom terkonfirmasi penuh: IHSG bertahan di atas bottom dan net inflow 5 hari mencapai $\ge 5\%$ eksodus krisis. | *Safe to DCA / Buy*. Aman mulai akumulasi bertahap pada saham-saham penggerak indeks. |
+
+### B. Pencarian Cepat Emiten & Kartu Pantauan Pasar
 - **Pencarian Cepat Emiten**:
-  - Gunakan kolom pencarian di bagian atas atau tekan shortcut keyboard untuk membuka dialog pencarian cepat.
+  - Gunakan kolom pencarian di bagian atas atau tekan shortcut keyboard `/` untuk membuka dialog pencarian cepat.
   - Masukkan 4 huruf kode saham (misal: `BBCA`, `BBRI`, `ASII`, `BREN`, `AMMN`).
 - **Kartu Pantauan Pasar (Watchlist Cards)**:
   - Setiap kartu menampilkan:
@@ -144,14 +164,91 @@ Fitur khusus untuk memantau aliran dana dan rotasi kapital antar-konglomerasi ek
 
 ## 5. Analisis Makro & Deep Dive Arus Asing (`/foreign`)
 
-Halaman ini didedikasikan untuk memantau pergerakan arus modal asing secara makro maupun mikro kuantitatif:
+Halaman ini didedikasikan untuk memantau pergerakan arus modal asing secara makro maupun mikro kuantitatif, rotasi sektor, serta model ekonometrika lanjutan:
 
-### A. IHSG vs Cumulative Foreign Flow
-- Grafik perbandingan overlay antara pergerakan Indeks Harga Saham Gabungan (IHSG) dengan akumulasi bersih dana asing (*Cumulative Foreign Net Inflow*).
-- Membantu trader mengidentifikasi apakah tren kenaikan IHSG didukung oleh likuiditas asing riil atau sekadar kenaikan tanpa partisipasi dana institusi global (*bearish divergence*).
+### A. Metodologi Kuantitatif: Value-Weighted Foreign Flow (VWAP)
+Salah satu jebakan terbesar dalam analisis data bursa adalah menjumlahkan selisih lembar saham (*raw shares*) secara langsung.  
+Formula lawas yang menjumlahkan `SUM(foreign_buy - foreign_sell) * 1000` rentan terhadap **distorsi saham receh (*penny stocks*)**.
 
-### B. Foreign Flow Deep Dive Analytics
-Model matematika kuantitatif tingkat lanjut untuk membedah transaksi dana asing:
+#### 💡 Solusi Matematis Investowl:
+Investowl menerapkan **Value-Weighted Foreign Flow** berbasis *Volume-Weighted Average Price (VWAP)* harian:
+$$\text{Daily Flow}_{\text{True}} = \sum_{i=1}^{N} \Big( (\text{Foreign Buy}_i - \text{Foreign Sell}_i) \times \text{VWAP}_i \Big)$$
+Di mana $\text{VWAP}_i = \frac{\text{Value}_i}{\text{Volume}_i}$ (dengan fallback ke harga penutupan `COALESCE(close, 0)`).  
+Metodologi ini menjamin bahwa setiap Rupiah aliran dana asing tertimbang secara proporsional sesuai nilai kapitalisasi pasar riil.
+
+---
+
+### B. Studi Kasus Riil Pasar Modal Indonesia (Pedoman Metodologi)
+
+Model State Machine v3.1 dibangun berdasarkan audit empiris terhadap peristiwa nyata di Bursa Efek Indonesia pada Oktober 2026:
+
+#### 1. Kasus MSCI Crash Rebalancing (2 Oktober 2026)
+* **Kondisi Pasar:** Asing melepas volume raksasa (-35,04 miliar lembar saham).
+* **Evaluasi Sistem:** Aliran modal asing riil keluar melebihi batas $-5\text{ Triliun IDR}$.
+* **Respon State Machine:** Sistem secara akurat memicu status **`CRASH`** dan mengaktifkan kunci krisis (*crash latch-on*), memperingatkan pengguna untuk tidak menyentuh pasar (*Cash is King*).
+
+#### 2. Kasus Anomali GOTO & Fatamorgana +12T (16 Oktober 2026)
+* **Kondisi Pasar:** 
+  - GOTO (saham seharga Rp 25/lembar) mencatat pembelian bersih asing sebesar **+11,89 Miliar lembar saham**.
+  - Di sisi lain, saham *big-cap* perbankan penggerak indeks dilepas asing secara masif: BBCA (-Rp 2,32 T), BBRI (-Rp 1,70 T), dan BMRI (-Rp 1,40 T).
+* **Perbandingan Metodologi:**
+  - *Metode Volume Mentah (Flawed):* Menghitung seolah-olah terjadi akumulasi asing kolosal **+Rp 12,08 Triliun** (karena lembar saham GOTO dikalikan 1.000).
+  - *Metode Value-Weighted (Investowl v3.1):* Menghitung nilai transaksi riil: 11,89 miliar lembar GOTO $\times$ Rp 25 hanya bernilai **+Rp 297 Miliar**, sehingga total seluruh pasar sebenarnya adalah **Net Sell -Rp 3,41 Triliun**.
+* **Pelajaran Metodologi:** IHSG longsor ke 5.185 bukan karena "asing beli tapi harga turun", melainkan karena **asing memang sedang melakukan eksodus likuiditas riil** dari saham-saham berbobot besar.
+
+#### 3. Kasus False Bottom Breakdown (19 Oktober 2026)
+* **Kondisi Pasar:** IHSG anjlok -3.6% dari level 5.185 ke 4.996 dengan net flow asing harian -Rp 2,28 T.
+* **Respon Anti-Amnesia State Machine v3.1:**
+  - Karena IHSG jebol menembus batas bawah toleransi 2% dari titik bottoming ($4.996 < 5.185 \times 0.98 = 5.081$), algoritma langsung mendeteksi **FALSE BOTTOM**.
+  - Status pasar seketika dipulangkan ke **`CRASH`**, memori total eksodus dipulihkan penuh (`cumulative_exodus`), dan indikator konsekutif direset untuk mencegah sinyal beli prematur.
+
+---
+
+### C. Panduan Praktis untuk Pengguna: Strategi Entry 3-Level
+
+Berdasarkan State Machine v3.1, berikut adalah pedoman eksekusi modal yang disarankan bagi investor:
+
+```
+[CRASH]           -> STAY AWAY, Cash is King (0% alokasi)
+  ↓
+[BOTTOMING]       -> Level 1: Aggressive Entry (20-30% alokasi DCA awal)
+  ↓
+[RECOVERY_TEST]   -> Level 2: Moderate Hold & Watch (Tunggu 5 hari bursa, amati level support)
+  ↓
+[CONFIRMED_BOTTOM]-> Level 3: Conservative Entry (Tambah 30-40% posisi pada saham Leader)
+```
+
+1. **Level 1: Aggressive Entry (High Risk)**
+   - **Pemicu:** Status **`BOTTOMING`** pertama kali muncul di radar.
+   - **Karakteristik:** Capitulation absorption terdeteksi, namun risiko false bottom masih tinggi.
+   - **Tindakan:** Alokasikan maksimal 20-30% dari total kas rencana investasi. Masuk hanya pada emiten perbankan/bluechip berfundamental prima.
+2. **Level 2: Moderate Watch (Medium Risk)**
+   - **Pemicu:** Status **`RECOVERY_TESTING`** aktif (hari ke-1 sampai ke-4).
+   - **Karakteristik:** IHSG sedang menguji ketahanan harga penutupan bottoming.
+   - **Tindakan:** *Hold and observe*. Jangan menambah posisi jika IHSG mendekati batas bawah toleransi -2%.
+3. **Level 3: Conservative Entry (Low Risk, Optimal)**
+   - **Pemicu:** Status **`CONFIRMED_BOTTOM`** terbit resmi di radar.
+   - **Karakteristik:** IHSG berhasil bertahan 5 hari perdagangan dan akumulasi modal asing berlanjut dengan total recovery $\ge 5\%$ eksodus krisis.
+   - **Tindakan:** Tambah alokasi 30-40% (piramidisasi). Pasar telah resmi memasuki fase akumulasi sehat.
+
+---
+
+### D. Peta Rotasi Sektor RRG & Sinkronisasi Makro
+
+Di tab **Rotasi Sektor** (`/foreign?tab=sectors`), pengguna dapat menganalisis Relative Strength 11 sektor IDX terhadap IHSG menggunakan pendekatan *Relative Rotation Graph (RRG)*:
+
+1. **4 Kuadran Rotasi Sektor**:
+   - **Leading (Hijau)**: $RS > 100$, $RS\_Momentum > 100$. Sektor pemimpin pasar dengan tren dan momentum kuat.
+   - **Weakening (Kuning)**: $RS > 100$, $RS\_Momentum < 100$. Sektor kuat namun momentum mulai melambat.
+   - **Lagging (Merah)**: $RS < 100$, $RS\_Momentum < 100$. Sektor berkinerja buruk di bawah performa pasar.
+   - **Improving (Biru)**: $RS < 100$, $RS\_Momentum > 100$. Sektor yang mulai bangkit (*turnaround*) mengejar pasar.
+2. **Sinkronisasi Status Makro Terpadu**:
+   - Header Rotasi Sektor kini menampilkan **Badge Status Makro IHSG** yang tersinkronisasi 100% dengan Foreign Exodus Radar Beranda (`NORMAL`, `WARNING`, `CRASH`, `BOTTOMING`, `RECOVERY_TESTING`, `CONFIRMED_BOTTOM`).
+   - Sektor dilindungi dari sinyal false bottom: sektor tidak akan memunculkan status `BOTTOMING` jika pasar makro sedang dalam krisis `CRASH`, mencegah pengguna terjebak pada rebound semu sektoral.
+
+---
+
+### E. Foreign Flow Deep Dive Analytics (Ekonometrika Lanjutan)
 1. **Broker Heatmap**:
    - Matriks intensitas interaksi transaksi bilateral antar-broker berbasis Apache ECharts. Semakin terang warnanya, semakin masif nilai perdagangan antar-broker tersebut.
 2. **Broker Network Graph**:
@@ -163,7 +260,6 @@ Model matematika kuantitatif tingkat lanjut untuk membedah transaksi dana asing:
      - **Rezim 2 (Akumulasi Kuat)**: Inflow dana asing terkonsentrasi secara agresif.
 4. **Vector Autoregression (VAR) Impulse Response Function (IRF)**:
    - Menghitung kurva respons return saham terhadap guncangan (*shock*) 1 standar deviasi dari net foreign buy sepanjang horizon waktu $T+1$ hingga $T+20$ hari bursa.
-   - Kurva positif mengonfirmasi bahwa akumulasi asing memiliki korelasi kausal signifikan dalam mendorong apresiasi harga.
 
 ---
 

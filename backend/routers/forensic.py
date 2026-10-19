@@ -59,19 +59,23 @@ BROKER_NAME_MAP: Dict[str, str] = {
 
 
 def _evaluate_market_state(timeline: List[Dict[str, Any]]) -> str:
-    """Evaluasi status pasar menggunakan state machine: NORMAL, WARNING, CRASH, BOTTOMING.
+    """Evaluasi status pasar menggunakan state machine v3.1:
+    NORMAL, WARNING, CRASH, BOTTOMING, RECOVERY_TESTING, CONFIRMED_BOTTOM.
     
-    Logika PRD:
+    Logika PRD v3.1:
     - NORMAL: Daily Net Flow > -1 Trillion IDR.
-    - WARNING (Hidden Distribution): Cumulative 5-day Net Flow < -5 Trillion IDR, but IHSG drop < 3%.
-    - CRASH (Forced Liquidation): Any single day where Daily Net Flow > 5 Trillion IDR (outflow).
-    - BOTTOMING (Capitulation): After a CRASH state, 2 consecutive positive days with institutional conviction
-      (threshold >= max(1.0T, 3% * cumulative_exodus)) and either climactic absorption (>= 5.0T) or price stabilization.
+    - WARNING (Hidden Distribution): Cumulative 5-day Net Flow < -5 Trillion IDR, but IHSG drop < 3%, atau Daily Flow <= -1T.
+    - CRASH (Forced Liquidation): Any single day where Daily Net Flow <= -5 Trillion IDR (outflow), with crash latch-on.
+    - BOTTOMING (Capitulation Trigger): After a CRASH state, 2 consecutive positive days with institutional conviction
+      (threshold >= max(1.0T, 3% * cumulative_exodus)) and either climactic absorption (>= 5.0T) or price stabilization (close >= prev * 0.99).
+    - RECOVERY_TESTING (Post-Bottoming Validation): 5 trading days monitoring window.
+      IHSG must hold above bottom price (>2% buffer). Cumulative net flow must reach threshold (>= 5% of original exodus).
+      If price breaks support, triggers FALSE BOTTOM (returns to CRASH with restored memory).
+    - CONFIRMED_BOTTOM: Successfully completed 5 days recovery testing with sufficient institutional inflow and price holding.
     """
     if not timeline:
         return "NORMAL"
 
-    # SQL query mengalikan volume dengan 1000 sehingga data selaras dalam Rupiah murni (IDR).
     # 1 unit patokan = 1 Triliun IDR (1e12). Hardcoded untuk mencegah time bomb false crash saat pasar tenang.
     unit = 1e12
 
@@ -79,6 +83,12 @@ def _evaluate_market_state(timeline: List[Dict[str, Any]]) -> str:
     consec_positive = 0
     cumulative_exodus = 0.0
     state = "NORMAL"
+
+    # Post-bottoming monitoring variables
+    recovery_test_counter = 0
+    bottom_reference_price = 0.0
+    bottom_reference_exodus = 0.0
+    cumulative_recovery_flow = 0.0
 
     for i in range(len(timeline)):
         row = timeline[i]
@@ -106,33 +116,64 @@ def _evaluate_market_state(timeline: List[Dict[str, Any]]) -> str:
         # Prioritas 1: CRASH (single day massive outflow <= -5 unit)
         if flow <= (-5.0 * unit):
             state = "CRASH"
-        # Prioritas 2: BOTTOMING (setelah krisis, 2 hari positif dengan conviction & absorpsi/stabilisasi)
+            recovery_test_counter = 0
+            cumulative_recovery_flow = 0.0
+        # Prioritas 2: Post-bottoming RECOVERY TESTING (countdown 5 hari bursa)
+        elif recovery_test_counter > 0:
+            cumulative_recovery_flow += flow
+
+            # Cek jika IHSG jebol support (> 2% di bawah level bottoming reference)
+            if ihsg < bottom_reference_price * 0.98:
+                state = "CRASH"  # FALSE BOTTOM!
+                in_crash_mode = True
+                recovery_test_counter = 0
+                # Pulihkan memori krisis asli
+                cumulative_exodus = -bottom_reference_exodus
+                cumulative_recovery_flow = 0.0
+                consec_positive = 0  # Reset konsekutif agar tidak langsung re-trigger besok
+            # Hari terakhir pengawasan (countdown = 1)
+            elif recovery_test_counter == 1:
+                recovery_threshold = 0.05 * bottom_reference_exodus
+                if cumulative_recovery_flow >= recovery_threshold and ihsg >= bottom_reference_price:
+                    state = "CONFIRMED_BOTTOM"
+                    in_crash_mode = False
+                    cumulative_exodus = 0.0  # Pemulihan terkonfirmasi penuh
+                else:
+                    state = "CRASH"  # Recovery gagal / tidak cukup kuat
+                    in_crash_mode = True
+                    cumulative_exodus = -bottom_reference_exodus
+                recovery_test_counter = 0
+            else:
+                recovery_test_counter -= 1
+                state = "RECOVERY_TESTING"
+        # Prioritas 3: BOTTOMING (setelah krisis, 2 hari positif dengan conviction & absorpsi/stabilisasi)
         elif in_crash_mode and consec_positive >= 2:
-            prev_flow = timeline[i - 1]["daily_flow"]
+            prev_flow = timeline[i - 1]["daily_flow"] if i > 0 else 0.0
             conviction_thresh = max(1.0 * unit, 0.03 * abs(cumulative_exodus))
             has_conviction = (flow >= conviction_thresh) or ((flow + prev_flow) >= 2.0 * conviction_thresh)
 
             # Dual-path konfirmasi: Climactic Absorption (>= 5T) atau Price Stabilization (close >= prev * 0.99)
-            prev_ihsg = timeline[i - 1]["ihsg_close"]
+            prev_ihsg = timeline[i - 1]["ihsg_close"] if i > 0 else ihsg
             is_climactic_absorption = flow >= (5.0 * unit)
             price_stabilizing = (ihsg >= prev_ihsg * 0.99)
 
             if has_conviction and (is_climactic_absorption or price_stabilizing):
                 state = "BOTTOMING"
-                in_crash_mode = False
-                # Gradual decay: pertahankan 30% memori krisis untuk mencegah amnesia false recovery
-                cumulative_exodus = cumulative_exodus * 0.3
+                bottom_reference_price = ihsg
+                bottom_reference_exodus = abs(cumulative_exodus)
+                recovery_test_counter = 5
+                cumulative_recovery_flow = 0.0
             else:
                 state = "CRASH"
         elif in_crash_mode:
             # Tetap terkunci di status CRASH selama krisis belum terkonfirmasi pulih
             state = "CRASH"
-        # Prioritas 3: WARNING (distribusi tersembunyi akumulasi 5 hari <= -5 unit, penurunan IHSG < 3%)
+        # Prioritas 4: WARNING (distribusi tersembunyi akumulasi 5 hari <= -5 unit, penurunan IHSG < 3%)
         elif flow_5d <= (-5.0 * unit) and abs(ihsg_drop_5d) < 3.0:
             state = "WARNING"
         elif flow <= (-1.0 * unit):
             state = "WARNING"
-        # Prioritas 4: NORMAL (Daily Net Flow > -1 unit)
+        # Prioritas 5: NORMAL (Daily Net Flow > -1 unit)
         else:
             state = "NORMAL"
 
@@ -155,14 +196,19 @@ def get_foreign_exodus_radar(
 
     try:
         # 1. Query Makro: IHSG Close dan True Foreign Net Flow (prices + idx_index_summary)
-        # Math: SUM(foreign_buy - foreign_sell) * 1000 (IDR). Aliran negatif = capital outflow (exodus).
+        # Math: SUM((foreign_buy - foreign_sell) * VWAP/close) in IDR. Aliran negatif = capital outflow (exodus).
         q_macro = text("""
             WITH latest_dates AS (
                 SELECT DISTINCT date FROM prices ORDER BY date DESC LIMIT :days
             )
             SELECT p.date,
                    ROUND(s.close, 2) as ihsg_close,
-                   SUM(p.foreign_buy - p.foreign_sell) * 1000 as daily_flow
+                   SUM((p.foreign_buy - p.foreign_sell) * 
+                       CASE 
+                           WHEN p.volume > 0 AND p.value > 0 THEN (p.value / p.volume)
+                           ELSE COALESCE(p.close, 0)
+                       END
+                   ) as daily_flow
             FROM prices p
             JOIN latest_dates ld ON p.date = ld.date
             LEFT JOIN idx_index_summary s ON p.date = s.date AND s.index_code = 'COMPOSITE'

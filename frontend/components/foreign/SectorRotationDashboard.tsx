@@ -29,6 +29,7 @@ interface BenchmarkInfo {
   close: number;
   ret_1d: number;
   value: number;
+  market_state?: "NORMAL" | "WARNING" | "CRASH" | "BOTTOMING" | "RECOVERY_TESTING" | "CONFIRMED_BOTTOM";
 }
 
 interface SectorItem {
@@ -57,6 +58,7 @@ interface SectorItem {
 interface SectorSummaryResponse {
   date: string;
   benchmark: BenchmarkInfo;
+  macro_market_state?: "NORMAL" | "WARNING" | "CRASH" | "BOTTOMING" | "RECOVERY_TESTING" | "CONFIRMED_BOTTOM";
   total_sector_value: number;
   total_foreign_net_1d?: number;
   sectors: SectorItem[];
@@ -406,9 +408,30 @@ export default function SectorRotationDashboard() {
             {/* IHSG Benchmark */}
             <div className="flex items-center gap-2.5 p-2 rounded-xl bg-[var(--md-sys-color-surface-container-low)] border border-[var(--md-sys-color-outline-variant)]">
               <div className="flex flex-col">
-                <span className="text-[9px] font-bold text-[var(--md-sys-color-on-surface-variant)] uppercase tracking-wider">
-                  IHSG (COMPOSITE)
-                </span>
+                <div className="flex items-center gap-1.5">
+                  <span className="text-[9px] font-bold text-[var(--md-sys-color-on-surface-variant)] uppercase tracking-wider">
+                    IHSG (COMPOSITE)
+                  </span>
+                  {(data?.macro_market_state || benchmark.market_state) && (
+                    <span
+                      className={`text-[8px] font-extrabold px-1.5 py-0.2 rounded ${
+                        (data?.macro_market_state || benchmark.market_state) === "CRASH"
+                          ? "bg-rose-500/15 text-rose-600 dark:text-rose-400 border border-rose-500/30"
+                          : (data?.macro_market_state || benchmark.market_state) === "WARNING"
+                          ? "bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/30"
+                          : (data?.macro_market_state || benchmark.market_state) === "BOTTOMING"
+                          ? "bg-sky-500/15 text-sky-600 dark:text-sky-400 border border-sky-500/30"
+                          : (data?.macro_market_state || benchmark.market_state) === "RECOVERY_TESTING"
+                          ? "bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/30 animate-pulse"
+                          : (data?.macro_market_state || benchmark.market_state) === "CONFIRMED_BOTTOM"
+                          ? "bg-emerald-600/15 text-emerald-700 dark:text-emerald-400 border border-emerald-600/30"
+                          : "bg-[var(--md-sys-color-surface-container-high)] text-[var(--md-sys-color-on-surface-variant)]"
+                      }`}
+                    >
+                      {data?.macro_market_state || benchmark.market_state}
+                    </span>
+                  )}
+                </div>
                 <span className="text-xs font-extrabold text-[var(--md-sys-color-on-surface)] font-mono">
                   {benchmark.close.toLocaleString("id-ID", { minimumFractionDigits: 1, maximumFractionDigits: 1 })}
                 </span>

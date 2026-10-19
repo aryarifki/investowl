@@ -106,9 +106,11 @@ Platform ini mengintegrasikan model matematika kuantitatif (*Greedy Matching* co
 - **🏛️ Deteksi Relasi Afiliasi Broker & Pengendali (Governance Breadcrumb Engine)**:
   - Deteksi otomatis hubungan tata kelola antara broker pelaksana dan emiten yang dianalisis: kesamaan pengendali, komisaris/direksi terafiliasi, kesamaan alamat kantor pusat, atau kepemilikan saham signifikan (misal: Broker II / Danatama Makmur Sekuritas pada emiten BULL, SQ pada BBCA, LG pada ADRO/ESSA/MBMA, EP pada konglomerasi MNC, CC/NI/OD pada perbankan BUMN).
   - Menyajikan *observational research hypothesis* langsung pada header detail dan tabel broker tanpa tuduhan insider trading.
-- **📡 Foreign Exodus Radar (Crash Absorption State Machine v2.5)**:
-  - Algoritma pelacak krisis aliran modal asing makro IHSG berbasis state machine 4-fase: `NORMAL`, `EXODUS_WARNING`, `CRASH`, dan `BOTTOMING`.
-  - Dilengkapi *conviction threshold* adaptif (1T single-day atau 2T kumulatif) dan filter stabilisasi harga (*price stabilization*) untuk membedakan *climactic absorption* sejati dari jebakan *dead-cat bounce*.
+- **📡 Foreign Exodus Radar (Market State Machine v3.1 & Value-Weighted Flow)**:
+  - Algoritma pelacak krisis aliran modal asing makro IHSG berbasis state machine 6-fase: `NORMAL`, `WARNING`, `CRASH`, `BOTTOMING`, `RECOVERY_TESTING`, dan `CONFIRMED_BOTTOM`.
+  - Menggunakan formula **Value-Weighted Foreign Flow (VWAP)** berbasis Rupiah murni untuk mengeliminasi distorsi volume saham receh (*penny stocks*).
+  - Dilengkapi mekanisme **Anti-Amnesia saat False Bottom** (pemulihan memori krisis utuh) dan jendela pengujian pemulihan 5 hari bursa dengan ambang batas adaptif ($\ge 5\%$ eksodus krisis).
+  - Tersinkronisasi penuh dengan dashboard **Rotasi Sektor RRG** di halaman `/foreign`.
 - **⚡ Two-Tier Cache Architecture (Memory L1 + Redis L2) & Cloudflare Edge Sync**:
   - Lapisan caching thread-safe hibrida (Memory LRU 0ms + Redis persistent L2) dengan injeksi otomatis header HTTP `Cache-Control: public, max-age=30, s-maxage=1800, stale-while-revalidate=30`.
   - Terintegrasi penuh dengan Cloudflare Edge CDN (`avenia.my.id`), dilengkapi auto-flush webhook pasca-pipeline nightly ETL untuk menjamin sinkronisasi data seketika.
@@ -484,7 +486,7 @@ investowl/
 | `GET` | `/api/bandar/causality/{ticker}`| `bandarmology.py` | Uji statistik Granger causality (lead/lag foreign flow vs pergerakan harga) dengan caching 1800s. |
 | `GET` | `/api/bandar/validation-v2/{ticker}`| `bandarmology.py` | Broker forward return alpha scan (win rate, mean return, one-sided p-value) & accumulation event study. |
 | `POST`| `/api/bandar/clear-cache` | `bandarmology.py` | Invalidasi seluruh cache memory L1 + Redis L2 dan trigger Cloudflare Edge purge secara otomatis. |
-| `GET` | `/api/forensic/foreign-exodus` | `forensic.py` | Foreign Exodus Radar State Machine (fase Normal, Warning, Crash, Bottoming) & timeline IHSG vs foreign flow. |
+| `GET` | `/api/forensic/foreign-exodus` | `forensic.py` | Foreign Exodus Radar State Machine v3.1 (6 State: Normal, Warning, Crash, Bottoming, Recovery Testing, Confirmed Bottom) berbasis Value-Weighted VWAP flow. |
 | `GET` | `/api/broker-flow/whales` | `broker.py` | Daftar broker aktif dan klasifikasi taksonomi (Smart Foreign, Bandar, dsb). |
 | `GET` | `/api/broker-flow/whales/{code}` | `broker.py` | Akumulasi dan distribusi bersih broker spesifik beserta estimasi average price. |
 | `GET` | `/api/signal/daily` | `signal.py` | Mengambil daftar sinyal kuantitatif harian teratas beserta skor multi-faktor dan metrik AI lengkap (`ml_win_prob`, `ml_label`, `ai_pred_mae`, `ai_pred_mfe`, `kelly_alloc`). |

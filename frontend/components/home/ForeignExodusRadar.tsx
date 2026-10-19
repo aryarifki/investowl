@@ -21,12 +21,20 @@ const fetcher = (url: string) => fetch(url).then((res) => {
   return res.json();
 });
 
+export type MarketState = 
+  | "NORMAL" 
+  | "WARNING" 
+  | "CRASH" 
+  | "BOTTOMING" 
+  | "RECOVERY_TESTING" 
+  | "CONFIRMED_BOTTOM";
+
 interface TimelinePoint {
   date: string;
   ihsg_close: number;
   daily_flow: number;
   cumulative_flow: number;
-  market_state?: "NORMAL" | "WARNING" | "CRASH" | "BOTTOMING";
+  market_state?: MarketState;
 }
 
 interface CulpritBroker {
@@ -36,7 +44,7 @@ interface CulpritBroker {
 }
 
 interface RadarData {
-  market_state: "NORMAL" | "WARNING" | "CRASH" | "BOTTOMING";
+  market_state: MarketState;
   ihsg_current: number;
   ihsg_change_pct: number;
   timeline: TimelinePoint[];
@@ -99,12 +107,32 @@ export default function ForeignExodusRadar() {
       case "BOTTOMING":
         return {
           label: "BOTTOMING",
-          sublabel: "Capitulation Buyback",
+          sublabel: "Capitulation Buyback (Initial Serap)",
           icon: "ph:arrow-circle-up-fill",
           badgeClass: "bg-sky-500/15 text-sky-600 dark:text-sky-400 border-sky-500/30",
           dotClass: "bg-sky-500",
           glowClass: "shadow-[0_0_12px_rgba(14,165,233,0.35)]",
           chartGradient: "#0ea5e9",
+        };
+      case "RECOVERY_TESTING":
+        return {
+          label: "TESTING RECOVERY",
+          sublabel: "Pengujian Bottoming (5 Hari Bursa)",
+          icon: "ph:hourglass-medium-fill",
+          badgeClass: "bg-amber-500/15 text-amber-600 dark:text-amber-400 border-amber-500/30",
+          dotClass: "bg-amber-500 animate-pulse",
+          glowClass: "shadow-[0_0_12px_rgba(245,158,11,0.35)]",
+          chartGradient: "#f59e0b",
+        };
+      case "CONFIRMED_BOTTOM":
+        return {
+          label: "CONFIRMED BOTTOM",
+          sublabel: "Bottom Terkonfirmasi - Safe to DCA",
+          icon: "ph:check-circle-fill",
+          badgeClass: "bg-emerald-600/15 text-emerald-700 dark:text-emerald-400 border-emerald-600/30",
+          dotClass: "bg-emerald-600",
+          glowClass: "shadow-[0_0_12px_rgba(5,150,105,0.35)]",
+          chartGradient: "#059669",
         };
       case "NORMAL":
       default:
@@ -483,7 +511,13 @@ export default function ForeignExodusRadar() {
                             <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-rose-500/10 text-rose-500 border border-rose-500/20">CRASH</span>
                           )}
                           {row.market_state === "BOTTOMING" && (
-                            <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-emerald-500/10 text-emerald-500 border border-emerald-500/20">BOTTOM</span>
+                            <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-sky-500/10 text-sky-500 border border-sky-500/20">BOTTOM</span>
+                          )}
+                          {row.market_state === "RECOVERY_TESTING" && (
+                            <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-amber-500/10 text-amber-500 border border-amber-500/20 animate-pulse">TEST</span>
+                          )}
+                          {row.market_state === "CONFIRMED_BOTTOM" && (
+                            <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-emerald-600/10 text-emerald-600 border border-emerald-600/20">CONFIRM</span>
                           )}
                           {row.market_state === "WARNING" && (
                             <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-amber-500/10 text-amber-500 border border-amber-500/20">WARN</span>

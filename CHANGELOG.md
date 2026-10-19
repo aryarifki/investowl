@@ -4,6 +4,48 @@ Seluruh perubahan penting pada proyek **Re-Tracker (The Investowl)** didokumenta
 
 ---
 
+## [1.9.0] - 2026-10-19
+
+### 🦉 Foreign Exodus Radar State Machine v3.1, Value-Weighted Flow (VWAP) & Macro-Sector Synchronization
+
+Pembaruan arsitektur kuantitatif pada modul Foreign Exodus Radar yang menambal celah distorsi volume saham gocap (perbaikan formula kalkulasi SQL dari unit mentah menjadi Value-Weighted VWAP Flow), mengimplementasikan State Machine v3.1 dengan 6 status pasar (termasuk fase pemantauan `RECOVERY_TESTING` dan `CONFIRMED_BOTTOM`), perlindungan memori anti-amnesia saat terjadi *False Bottom*, serta sinkronisasi status makro dengan modul Rotasi Sektor RRG di halaman `/foreign`.
+
+#### Ditambahkan (Added)
+- **Market State Machine v3.1 (6 Status Pasar)**:
+  - Memperluas siklus deteksi krisis modal asing dari 4 status menjadi 6 status: `NORMAL`, `WARNING`, `CRASH`, `BOTTOMING`, `RECOVERY_TESTING`, dan `CONFIRMED_BOTTOM`.
+  - **Jendela Pengujian Pemulihan 5 Hari Bursa (`RECOVERY_TESTING`)**: Memantau konsistensi aliran dana masuk dan ketahanan harga penutupan IHSG setelah fase capitulation absorption.
+  - **Ambang Batas Adaptif Konfirmasi (`CONFIRMED_BOTTOM`)**: Mensyaratkan akumulasi recovery flow $\ge 5\%$ dari total akumulasi eksodus krisis dan harga penutupan IHSG bertahan di atas harga referensi bottoming.
+  - **Mekanisme Anti-Amnesia saat False Bottom**: Jika harga penutupan IHSG jebol menembus batas toleransi 2% di bawah harga bottoming reference (`ihsg < bottom_ref * 0.98`), status seketika dipulangkan ke `CRASH`, kunci krisis diaktifkan kembali (`in_crash_mode = True`), memori kumulatif eksodus dipulihkan penuh (`cumulative_exodus = -bottom_reference_exodus`), dan counter konsekutif direset.
+- **Injeksi Status Makro ke Rotasi Sektor**:
+  - Menyematkan `macro_market_state` ke endpoint `/api/foreign-flow/sectors/summary` untuk menginformasikan kondisi pasar makro ke analisis sektoral.
+  - Komponen visual **Badge Status Makro IHSG** di header overview `SectorRotationDashboard.tsx` yang tersinkronisasi langsung dengan kartu Foreign Exodus Radar Beranda.
+  - Perlindungan pemicuan sektoral (*sector gating*): sektor individual tidak dapat memicu status `BOTTOMING` semu jika pasar makro sedang dalam kondisi `CRASH`.
+- **Pembaruan Visual Frontend (`ForeignExodusRadar.tsx`)**:
+  - Penambahan badge status baru `RECOVERY_TESTING` (oranye amber) dan `CONFIRMED_BOTTOM` (hijau emerald).
+  - Badge ringkas `TEST` dan `CONFIRM` pada kolom Market Status tabel historis 45-hari.
+- **Unit Test Komprehensif (`backend/tests/test_forensic.py`)**:
+  - Penambahan suite pengujian pytest untuk menguji State Machine v3.1, skenario false bottom recovery failure, transisi confirmed bottom, dan verifikasi formula value-weighted flow.
+
+#### Diperbaiki (Fixed)
+- **Akar Masalah Unit Konversi SQL (`forensic.py`)**:
+  - Memperbaiki query SQL penghitungan arus dana asing harian dari formula lama `SUM(p.foreign_buy - p.foreign_sell) * 1000` (salah mengalikan lembar saham dengan 1.000) menjadi **Value-Weighted Foreign Flow (VWAP)**:
+    `SUM((p.foreign_buy - p.foreign_sell) * CASE WHEN p.volume > 0 AND p.value > 0 THEN p.value / p.volume ELSE COALESCE(p.close, 0) END)`.
+- **Eliminasi Distorsi Saham Receh (*Penny Stocks*)**:
+  - Menghilangkan anomali fatamorgana arus modal asing +Rp 12,08 Triliun pada 16 Oktober 2026 yang diakibatkan oleh transaksi 11,89 miliar lembar saham GOTO seharga Rp 25 (yang nilai riilnya hanya +Rp 297 Miliar), mengembalikan kalkulasi pasar riil ke net sell asing -Rp 3,41 Triliun.
+- **Preservasi Arsitektur Performa**:
+  - Menjaga seluruh mekanisme performa tinggi yang telah ada: Redis caching L2, in-memory LRU cache L1 `forensic_cache`, single-CTE PostgreSQL query, `BoundedSemaphore(3)` concurrency control, dan vectorized RRG rolling window.
+
+#### Dokumentasi (Documentation)
+- **Buku Panduan Pengguna (`PANDUAN_PENGGUNAAN.md`)**:
+  - Dokumentasi metodologi Value-Weighted Foreign Flow (VWAP).
+  - Dokumentasi studi kasus empiris bursa Oktober 2026 (MSCI Rebalancing 2 Okt, Fatamorgana GOTO 16 Okt, False Bottom Breakdown 19 Okt).
+  - Panduan Praktis Entry 3-Level (Level 1 Aggressive 20%, Level 2 Moderate Watch, Level 3 Conservative Confirmed).
+  - Penjelasan sinkronisasi makro dengan 4 kuadran Relative Rotation Graph (RRG) sektor.
+- **Ringkasan Proyek (`README.md`)**:
+  - Pembaruan deskripsi fitur Foreign Exodus Radar v3.1 dan tabel referensi API.
+
+---
+
 ## [1.8.0] - 2026-10-18
 
 ### 🦉 Telegram Supergroup Forum Topics, Community Link & Cloudflare Traffic Analytics
