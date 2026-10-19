@@ -10,14 +10,16 @@
 
 ## A. EXECUTIVE SUMMARY
 
-### A.1 Skor Kesehatan Keseluruhan: **35 / 100**
+### A.1 Skor Kesehatan Keseluruhan: **34 / 100**
 
 | Dimensi | Bobot | Skor | Kontribusi | Kesimpulan |
 |---|---:|---:|---:|---|
 | Matematika & Logika | 35% | 38 | 13,3 | Indikator dasar benar; state machine & scoring engine rusak secara struktural |
-| Performa | 25% | 52 | 13,0 | Query berat dapat diperbaiki 4–8×; dua endpoint tidak ter-cache (10–25 dtk) |
+| Performa | 25% | 48 | 12,0 | Query berat dapat diperbaiki 4–5×; cacat TTL cache L1; 2 endpoint 10–30 dtk; N+1 ≥300 round-trip |
 | ML & Kualitas Data | 40% | 22 | 8,8 | Model aktif lebih buruk dari acak, dataset tidak valid, retraining tidak pernah jalan |
-| **Total** | 100% | — | **35,1** | **Tidak layak produksi tanpa perbaikan P0** |
+| **Total** | 100% | — | **34,1** | **Tidak layak produksi tanpa perbaikan P0** |
+
+> **Revisi 1 (20 Okt 2026):** bagian C diperbarui setelah audit frontend/infra selesai. Perubahan: (a) Temuan charting **dikoreksi** — ECharts ternyata sudah lazy (bukan eager seperti tertulis di draf awal), sehingga severity turun dari Medium ke Low–Medium dan rekomendasi berubah; (b) ditambahkan C.7 (N+1/round-trip) dan C.8 (rate limit & inventory 82 endpoint); (c) akar penyebab kegagalan 19 Okt **dikoreksi** menjadi *host reboot di tengah ETL*, bukan sekadar DB tidak dapat diakses; (d) skor dimensi Performa turun 52 → 48 dan skor keseluruhan 35 → 34.
 
 ### A.2 Temuan Kritis (8)
 
@@ -37,9 +39,9 @@
 | Prioritas | Jumlah Item | Estimasi |
 |---|---:|---:|
 | P0 (blocker) | 8 | 22 person-day |
-| P1 (high) | 11 | 20 person-day |
-| P2 (medium/low) | 10 | 12 person-day |
-| **Total** | **29** | **±54 person-day** (±11 minggu 1 engineer, ±4 minggu 3 engineer) |
+| P1 (high) | 16 | 27 person-day |
+| P2 (medium/low) | 15 | 22 person-day |
+| **Total** | **39** | **±71 person-day** (±14 minggu 1 engineer, ±5 minggu 3 engineer) |
 
 ### A.4 Yang Sudah Benar
 
@@ -470,15 +472,50 @@ Cache warm-up pipeline mencatat **12 rute >9,5 detik**; delapan terberat:
 | `/api/bandar/detail/BRPT` | 11.295 ms |
 | `/api/bandar/detail/BBRI` | 11.050 ms |
 
-Warm-up 68 rute memakan **103,19 detik**, dengan **8 rute gagal**. Penyebab: `/metrics` dan `/causality` memanggil `read_prices`, `read_broker_flow`, `read_broker_activity`, `broker_alpha_scan` (yang membaca ulang prices), dan `causality_foreign_vs_price` secara berurutan — semuanya tanpa cache.
+Warm-up 68 rute memakan **103,19 detik**, dengan **8 rute gagal** (semuanya `causality/*`, lihat C.7). Penyebab: `/metrics` dan `/causality` memanggil `read_prices`, `read_broker_flow`, `read_broker_activity`, `broker_alpha_scan` (yang membaca ulang prices), dan `causality_foreign_vs_price` secara berurutan — semuanya tanpa cache.
 
-**Temuan 2 (High) — Invalidasi tidak konsisten antar-lapis.**
+**Temuan 2 (High) — L1 mengabaikan TTL per-endpoint; TTL hanya berlaku di Redis.**
 
-- Endpoint `/api/*/refresh` menghapus Redis + cache tertentu, tetapi **tidak menyentuh L1** pada instance lain (multi-worker) dan tidak menyentuh `detail_cache`/`summary_cache` di `bandarmology_service.py`.
-- `run_daily.sh` step 7 menjalankan `redis-cli flushdb` — menghapus **seluruh database Redis**, bukan hanya namespace aplikasi. Jika Redis dipakai komponen lain (session, rate limit), semuanya ikut terhapus.
-- Setelah `flushdb`, L1 in-process **tetap menyimpan data lama hingga TTL habis** (hingga 3600 detik). Ini menghasilkan campuran data lama/baru antar-request.
+```python
+# core/cache.py:152 — UnifiedCache.__init__
+self._fallback = TTLCache(maxsize=512, ttl_seconds=3600.0, enable_redis=False)   # L1, TTL hardcoded 3600 s
 
-**Temuan 3 (Medium) — TTL tidak seragam tanpa alasan terdokumentasi:** 300 s, 1800 s, 3600 s, 7200 s tersebar tanpa kebijakan freshness per jenis data.
+# core/cache.py:181-191 — UnifiedCache.set
+def set(self, key, val, ttl_seconds: int = 300) -> bool:
+    self._fallback.set(key, val)                    # ← L1: TIDAK menerima ttl_seconds
+    if self.is_redis_available and self._redis:
+        self._redis.set(key, payload, ex=int(ttl_seconds))   # ← Redis: menghormati TTL
+```
+
+`TTLCache.set` (`:78`) hanya menerima `(key, val)` — tidak ada jalur untuk meneruskan TTL. Akibatnya **setiap decorator TTL 300–7200 s tetap dilayani dari L1 selama 3600 s**, dan `UnifiedCache.get` (`:161`) selalu mengembalikan L1 lebih dulu; back-fill dari Redis (`:170`) juga menulis ulang ke L1 dengan default 3600 s.
+
+**Bukti empiris (2026-10-20 01:06:37 WIB):**
+
+| Langkah | Hasil |
+|---|---|
+| 01:02:27 — kunci `signal:get_daily_signals:*` di Redis | 3 kunci, TTL 237–254 s |
+| 01:06:37 — kunci yang sama (>300 s sejak tulis) | **0 kunci** (sudah kedaluwarsa) |
+| `GET /api/signal/daily?limit=100` | `200`, **14,7 ms**, `x-cache: HIT`, 101.943 B |
+| Kunci Redis setelah request | **0** |
+
+Karena header `X-Cache: HIT` hanya dipancarkan saat `cache.get(k)` mengembalikan nilai (`core/cache.py:313-318`, `:358-365`) dan Redis **kosong sebelum maupun sesudah** request, satu-satunya lapisan yang mungkin melayani adalah **L1 in-process dengan TTL 3600 s**. Decorator 300 s tidak ditegakkan.
+
+**Temuan 3 (High) — Validasi ulang tidak dijalankan untuk sebagian namespace, dan cache Cloudflare tidak dibersihkan untuk `/api/foreign-flow/*`.**
+
+| Masalah | Bukti |
+|---|---|
+| `shareholders:*`, `nyangkut*`, `ticker_search:*`, `confluence_v2:*` ber-decorator `@cached` tetapi **tidak pernah di-invalidate** oleh step 7 | `run_daily.sh:137-143` hanya membersihkan `signal:*`, `forensic:*`, `bandar*`, `/api/logs` |
+| Karena `flushdb` tidak mencapai L1 (Temuan 2), namespace tersebut menyajikan data **pra-pipeline** hingga 3600 s | kombinasi Temuan 2 + daftar invalidasi |
+| Tidak ada proteksi *thundering herd*: `get → miss → hitung → set` tanpa lock; N request bersamaan mengeksekusi handler yang sama | `core/cache.py:299` (lock hanya di dalam `TTLCache` untuk mutasi dict) |
+| `UnifiedCache.set` memegang lock sambil `json.dumps` + **tulis Redis sinkron** | `core/cache.py:181-191` |
+| `UnifiedCache.clear()` memanggil `self._redis.flushdb()` — jadi perilaku destruktif ada **di dalam kode**, bukan hanya di skrip cron | `core/cache.py:216,220` |
+| `_get_shared_redis()` bukan singleton — setiap `TTLCache`/`UnifiedCache` membuat client/pool sendiri | `core/cache.py:20` |
+| `run_daily.sh` step 7 `redis-cli flushdb` ikut menghapus **counter rate-limit** (`rate_limit:*`) dan flag `setting:require_login_full_feature` | `main.py:107-122`, `core/cache.py:216-220` |
+| `forensic_cache` punya 81 nilai `days` (10–90) tetapi `maxsize=32` → eviction LRU mungkin terjadi | `routers/forensic.py:16` |
+
+**Temuan 4 (Medium) — Kebijakan cache HTTP tidak konsisten antar-endpoint yang bertetangga.** Semua endpoint `@cached` mengirim `max-age=30` (browser) dengan `s-maxage=<TTL>` (edge), sedangkan `/api/foreign-flow/sectors/*` secara eksplisit mengirim `no-cache, no-store, must-revalidate` (`foreign_flow.py:278`) walau punya cache Redis 300 s. Efeknya: rute terberat kehilangan manfaat caching edge, sementara rute ringan mendapat 30 s browser cache.
+
+**Temuan 5 (Medium) — Dua engine SQLAlchemy ke database yang sama**, total maksimum **60 koneksi**: `idx_bandarmology/storage.py` (`pool_size=20, max_overflow=10`) + `core/database.py` (`pool_size=10, max_overflow=20`).
 
 ### C.4 Latensi API (live, `127.0.0.1:8001`)
 
@@ -495,24 +532,51 @@ Warm-up 68 rute memakan **103,19 detik**, dengan **8 rute gagal**. Penyebab: `/m
 
 | Metrik | Nilai |
 |---|---|
-| Total `.next/static` | **3,1 MB** |
-| Chunk terbesar | **1,2 MB** (`2xv-0hcnom_rv.js` — echarts) |
-| Chunk kedua | **400 kB** (`3npwwl_pwqlc9.js` — recharts) |
-| Chunk framework | 224 kB |
-| Root main files | 5 chunk |
+| Total `.next/static` (direktori) | 3,1 MB |
+| `static/chunks` (35 berkas JS) | **2.770.544 B raw / 825.609 B gzip** |
+| Shared root bundle (dikirim ke **setiap** rute) | **551.487 B raw / 169.272 B gzip** |
+| Chunk terbesar | **1.152.606 B** (`2xv-0hcnom_rv.js` — ECharts+zrender, **lazy**) |
+| Chunk eager terbesar | **407.135 B** (`3npwwl_pwqlc9.js` — Recharts 3.x) |
+| `.next` total | 144 MB (122 MB di antaranya `.next/cache`, tidak dikirim ke klien) |
 
-**Temuan (Medium) — dua library charting sekaligus.**
+**Payload per rute** (union chunk dari `page_client-reference-manifest.js` + root bundle):
 
-| Library | Ukuran | Dipakai di |
-|---|---:|---|
-| ECharts (`echarts` 6.1.0 + `echarts-for-react` 3.0.6) | ±1,2 MB | `VARChart`, `HMMChart`, `BrokerNetworkGraph`, `BrokerHeatmap`, `OwnershipNetworkGraph` |
-| Recharts 3.10.1 | ±400 kB | `[ticker]/page.tsx`, `SectorRotationDashboard`, `ValidationTab`, `BrokerFlowTab`, `ForeignExodusRadar` |
+| Rute | Chunk milik halaman (raw / gzip) | Total termasuk root (raw / gzip) | Lazy (`next/dynamic`) |
+|---|---|---|---|
+| `/` | 602.304 / 172.274 | 1.153.791 / 341.546 | — |
+| `/foreign` | 637.017 / 177.717 | 1.188.504 / 346.989 | +1.163.601 (termasuk ECharts) |
+| `/[ticker]` | 612.408 / 175.064 | 1.163.895 / 344.336 | +82.737 (4 tab analisis) |
+| `/konglo` | 219.777 / 58.683 | 771.264 / 227.955 | +1.152.755 (ECharts) |
+| `/signal` | 197.695 / 53.707 | 749.182 / 222.979 | — |
+| `/whales` | 207.542 / 57.272 | 759.029 / 226.544 | — |
+| `/admin` | 153.011 / 46.867 | 704.498 / 216.139 | — |
+| `/login` | 149.560 / 45.961 | 701.047 / 215.233 | — |
 
-Hanya `OwnershipNetworkGraph` yang memakai `dynamic(..., { ssr: false })`. Empat komponen ECharts lain diimpor **statis**, sehingga 1,2 MB masuk ke bundle route — bukan lazy.
+**Temuan (Low–Medium) — dua library charting hidup bersamaan, tetapi kondisinya lebih baik dari perkiraan awal.**
 
-**Rekomendasi ringkas:** pilih satu library (ECharts untuk heatmap/network/graph, Recharts untuk time-series sederhana), atau pertahankan keduanya tetapi wajib `dynamic()` untuk semua komponen ECharts. Potensi penghematan: **0,4–1,2 MB** pada first load.
+Terverifikasi dari manifes build: chunk ECharts `2xv-0hcnom_rv` **hanya** muncul di `react-loadable-manifest.json` untuk `/foreign` dan `/konglo` → **benar-benar lazy** (`ForeignFlowDeepDiveTab.tsx:13-16` memakai `dynamic(() => import(...), {ssr:false})`; `OwnershipNetworkGraph.tsx:11` juga `dynamic()`). Sebaliknya chunk Recharts `3npwwl_pwqlc9` muncul di `page_client-reference-manifest.js` untuk **`/`, `/foreign`, dan `/[ticker]`** → **eager**, dan menyumbang **±66% JS milik halaman** pada ketiga rute utama itu.
 
-**Catatan positif:** Next.js 16.3.3 + Turbopack, React 19.2, SWR + Zustand — stack modern dan tidak ada dependency usang yang mencolok.
+| Library | Ukuran chunk | Mode | Dipakai di |
+|---|---:|---|---|
+| Recharts 3.10.1 | **407.135 B** | **eager** di 3 rute utama | `[ticker]/page.tsx`, `SectorRotationDashboard`, `ValidationTab`, `BrokerFlowTab`, `ForeignExodusRadar` |
+| ECharts 6.1.0 + `echarts-for-react` 3.0.6 | 1.152.606 B | lazy (sudah benar) | `VARChart`, `HMMChart`, `BrokerNetworkGraph`, `BrokerHeatmap`, `OwnershipNetworkGraph` |
+
+Kedua stack melayani kebutuhan berbeda (Recharts: time-series sederhana; ECharts: heatmap/network/graph), sehingga duplikasi ini **bukan bug** — biayanya wajar. Yang perlu diperbaiki adalah Recharts yang tidak di-lazy, bukan ECharts yang sudah benar.
+
+**Rekomendasi:** (a) **turunkan prioritas** — jangan migrasi library; (b) bungkus chart Recharts di bawah fold dengan `next/dynamic` mengikuti pola yang sudah dipakai `ForeignFlowDeepDiveTab`, sehingga 407 kB tidak lagi masuk payload awal `/`, `/foreign`, `/[ticker]`; (c) lever terbesarnya justru **shared root bundle 551 kB raw / 169 kB gzip** yang dikirim ke setiap rute — audit lanjutan sebaiknya fokus di 5 `rootMainFiles` + polyfill 112 kB.
+
+**Temuan tambahan (Medium) — seluruh rendering bersifat klien.** Kesembilan halaman rute (`admin`, `foreign`, `konglo`, `login`, `page`, `pending`, `signal`, `[ticker]`, `whales`) adalah `'use client'`; kode server hanya ada di `layout.tsx`, `app/api/auth/[...nextauth]/route.ts`, dan `app/manifest.ts`. Tidak ada prefetch data via RSC — setiap tampilan menunggu hidrasi + round-trip API. Ini memperkuat mengapa latensi endpoint (C.4) berdampak langsung ke persepsi pengguna.
+
+**Temuan tambahan (Medium) — pola fetching yang membebani server:**
+
+| Perilaku | Lokasi | Dampak |
+|---|---|---|
+| Polling 60 s di 3 komponen | `[ticker]/page.tsx:171`, `DailyAlgoSignalsTab.tsx:113,120`, `BrokerFlowTab.tsx:125` | beban tetap selama tab terbuka |
+| Prefetch latar **4 panggilan tanpa syarat** setiap kali `[ticker]` dibuka | `[ticker]/page.tsx:168-188` | ±245 KB raw / 33 KB gzip ekstra per view; hanya mengisi HTTP cache 30 s, bukan cache SWR |
+| `revalidateOnFocus: true` + `dedupingInterval: 0` | `app/admin/page.tsx:49-50,59` | refetch setiap kali window kembali fokus |
+| Fan-out per emiten di beranda (`WatchlistCardFetcher`) | `app/page.tsx:16-24,323` | **N request paralel** ke `/api/bandar/detail/{t}` (21–24 KB masing-masing) per page view |
+
+**Catatan positif:** Next.js 16.3.3 + Turbopack, React 19.2, SWR + Zustand — stack modern, tanpa dependency usang (tidak ada lodash, moment, axios, d3, react-query). `[ticker]/page.tsx` memiliki **0 `useMemo`** padahal `chartData` dibangun ulang setiap render dengan `.find()` bersarang — perbaikan sepele, dampak kecil.
 
 ### C.6 Pipeline Cron
 
@@ -540,13 +604,59 @@ Hanya `OwnershipNetworkGraph` yang memakai `dynamic(..., { ssr: false })`. Empat
 | 2026-10-16 | Sukses (run ketiga, 22:41 → 23:28) |
 | 2026-10-19 | **GAGAL** — ETL `connection refused` ke PostgreSQL 5432; pipeline berhenti, tidak ada baris "SELESAI" |
 
-Pada 2026-10-19, ETL gagal karena **database tidak dapat diakses**, tetapi skrip memperlakukan kegagalan ETL sebagai **peringatan non-fatal** (`⚠️ ... melanjutkan ke tahap berikutnya`). Hanya backfill dan scanner yang bersifat fatal. Artinya database mati dapat menghasilkan pipeline yang "sukses" dengan data analitik basi.
+Pada 2026-10-19, ETL gagal karena **database tidak dapat diakses**, tetapi skrip memperlakukan kegagalan ETL sebagai **peringatan non-fatal** (`⚠️ ... melanjutkan ke tahap berikutnya`). Hanya backfill dan scanner yang bersifat fatal.
 
-**Temuan 2 (High) — Logika dead-man's switch tidak konsisten.** `trigger_failure_alert` dipanggil untuk ETL yang gagal, tetapi pipeline tetap lanjut; alert dikirim untuk kondisi yang oleh skrip sendiri dianggap tidak fatal.
+**Akar penyebab terverifikasi: host reboot di tengah ETL.** `uptime -s` = **2026-10-19 22:09:48**; PostgreSQL aktif kembali 22:09:51; `etl_flow_20261019.log` berhenti di `[111/962] [ETL] BCIP -> ERROR: (psycopg2.OperationalError) connection to server at "localhost" (::1), port 5432 failed: Connection refused`. Cron dijalankan 22:00:01, ETL mulai 22:00:12, mesin reboot 9,5 menit kemudian. Tidak pernah ada baris `[5/7]`. **Pipeline tidak punya ketahanan terhadap reboot** — tidak ada resume/retry ETL yang sudah diproses sebagian; kegagalannya hanya muncul lewat wrapper crontab `|| alert_system_failure.py`.
 
-**Temuan 3 (Medium) — Dua run dapat tumpang tindih.** Pada 2026-10-19 terdapat run manual 17:49–18:42 dan run cron 22:00 yang menulis ke file log yang sama. Tidak ada file lock. Dua proses scanner/backfill bersamaan akan berebut koneksi DB dan menulis `signals` duplikat.
+**Temuan 2 (High) — ETL mendominasi wall-clock dan throughputnya rendah.**
 
-**Temuan 4 (Low) — Log ganda.** Log scanner menampilkan baris identik dua kali (mis. "Loaded successfully..."), indikasi handler logging terpasang ganda.
+| Run | Wall clock | Backfill | ETL | Scanner | Backup |
+|---|---|---|---|---|---|
+| Oct 13 | 27 m 12 s | 2 s | **24 m 22 s** | 29 s | 2 m 12 s |
+| Oct 14 | 41 m 37 s | 14 m 49 s | **23 m 26 s** | 52 s | 2 m 15 s |
+| Oct 12 | ±41 m | — | 41 m 21 s (exit 1) | — | — |
+
+**ETL ≈ 74% wall-clock** (17–26 menit). Self-report ETL 2026-10-16: "✅ ETL Selesai dalam 1576.9s", 962 ticker, 4.250 rekord di-upsert, **"Throughput: 2,7 rekord/detik"**. Ini adalah long pole tunggal yang layak dioptimasi; tahap lain (audit 4–9 s, auditor 3–6 s, scanner ≤52 s) praktis noise. Catatan: step 1 bersifat bimodal — ~2 s saat Stockbit melaporkan data sudah ada, hingga 14 m 49 s saat benar-benar mengunduh.
+
+**Temuan 3 (High) — Logika dead-man's switch tidak konsisten.** `trigger_failure_alert` dipanggil untuk ETL yang gagal, tetapi pipeline tetap lanjut; alert dikirim untuk kondisi yang oleh skrip sendiri dianggap tidak fatal. Konsekuensi nyata: kegagalan 19 Okt lolos sampai tahap berikutnya tanpa pernah dilaporkan sebagai kegagalan pipeline.
+
+**Temuan 4 (Medium) — Dua run dapat tumpang tindih.** Pada 2026-10-19 terdapat run manual 17:49–18:42 dan run cron 22:00 yang menulis ke file log yang sama. Tidak ada file lock. Dua proses scanner/backfill bersamaan akan berebut koneksi DB dan menulis `signals` duplikat.
+
+**Temuan 5 (Low) — Log ganda.** Log scanner menampilkan baris identik dua kali (mis. "Loaded successfully..."), indikasi handler logging terpasang ganda.
+
+**Temuan 6 (Low) — Semua `echo` step 7 ditulis ke `$LOG_BACKUP`, bukan `$LOG_MASTER`.** Itulah sebabnya `cron_daily.log` selalu berakhir di `[4/7]` dan tahap 5–7 tidak terlihat dari log cron — artefak copy-paste yang menyulitkan diagnosis.
+
+### C.7 Round-trip DB per Request (N+1)
+
+Dihitung dari jalur kode (setiap `db.execute`/helper storage) — bukan dari tracing APM, karena `pg_stat_statements` tidak diaktifkan (batasan read-only).
+
+| Endpoint | Round-trip (cold) | Penyebab |
+|---|---:|---|
+| `/api/bandar/screener-v2` (deprecated) | **≥300** | Loop `tickers[:100]`; per iterasi `_conviction_score` + `smart_money_daily_flow` + `top_net_broker_summary` (`bandarmology.py:1526`) |
+| `/api/signal/confluence-screener` | **±104+** | 3 batch read + `broker_alpha_scan` + `q_meta` + `_conviction_score` **per ticker di dalam loop** (`signal.py:510`, hingga 100) |
+| `/api/bandar/screener` | 2 | ✅ |
+| `/api/forensic/foreign-exodus` | 2 | ✅ |
+| `/api/foreign-flow/sectors/summary` | 2 sendiri + 2 bersarang = **4** | memanggil handler forensic secara langsung (`foreign_flow.py:372-377`) |
+| `/api/foreign-flow/sectors/history` | 3 | `q_brokers` dengan `participant_type ILIKE '%asing%'` = long pole (79,9 ms, 2.822 buffer, parallel bitmap heap scan); **tidak ada indeks pada `broker_activity.participant_type`** |
+| `/api/bandar/stocks/{t}/metrics` | tidak dibatasi tanggal | `read_prices`/`read_broker_flow`/`read_broker_activity` tanpa pushdown |
+| `/api/bandar/causality/{t}` | 2 read seluruh histori + Granger | `analysis.py:724` tanpa filter tanggal → **30 s timeout, 8/68 rute warm-up gagal** |
+
+**Temuan (High) — `causality` dipastikan gagal.** Warm-up mencatat **30.021–30.037 ms** untuk 8 rute `causality/*` — tepat di batas timeout 30 s, artinya rute ini **selalu** timeout saat warm-up dan mengembalikan error ke pengguna pada cache miss. Pengukuran tak-terkontensi: `/api/bandar/causality/BBRI` **2.216 ms**.
+
+**Temuan (Medium) — Dead code pada cache confluence.** `signal.py:412-413` mendefinisikan `_confluence_cache` dan `_CONFLUENCE_TTL` yang **tidak pernah dibaca** — endpoint terberat kedua tidak punya cache efektif.
+
+**Temuan (Medium) — Jalur JIT selalu terpicu.** `analytics_foreign_flow` hanya menyimpan 847–881 dari 962 ticker per window, sehingga **80–115 ticker per window selalu jatuh ke jalur JIT** (4 round-trip + upsert latar); 113 dari 4.302 baris juga >7 hari basi sehingga memaksa JIT.
+
+**Temuan (Low) — Panggilan lintas-router yang menelan kegagalan.** `foreign_flow.py:372-377` memanggil `get_foreign_exodus_radar` langsung (bukan HTTP) dengan `days=45` **hardcoded**; kegagalan ditangkap dan `macro_market_state` diturunkan diam-diam menjadi `"NORMAL"` — masalah data forensic berubah menjadi "bisnis seperti biasa" di output sektor.
+
+### C.8 Rate Limiting & Endpoint Inventory
+
+| Temuan | Bukti |
+|---|---|
+| **82 endpoint** (method+path) aktif; 9 di antaranya POST/DELETE yang memutasi state | `/openapi.json` (73.160 B) dipetakan ke sumber |
+| Rate limit berbasis Redis: **80 req/menit** untuk grup data (`/api/bandar\|foreign-flow\|broker-flow\|signal\|forensic\|nyangkut\|stocks`), 20 req/menit untuk auth & sync, kunci `rate_limit:{group}:{ip}` | `main.py:107-122` |
+| **Kegagalan Redis melewati rate limit secara diam-diam** (fail-open) | `main.py:107-122` |
+| Backend berjalan **single worker** uvicorn (`--host 0.0.0.0 --port 8001`) — risiko staleness L1 multi-worker belum terwujud, tetapi L1 adalah satu-satunya memori proses tersebut, dan `--workers N` akan melipatgandakan Temuan C.3 | unit `investowl-backend.service`, `ps` |
 
 ---
 
@@ -687,7 +797,7 @@ Kombinasi ini menghasilkan UI yang menampilkan **angka probabilitas yang bukan p
 | 19 | P1 | Cache L1/L2 tidak konsisten; `flushdb` global | `core/cache.py` | 2 d | Invalidasi benar | Data lama setelah pipeline |
 | 20 | P2 | Indeks redundan 27 MB + 3 indeks 0 scan | DB | 0,5 d | Write lebih cepat | Maintenance overhead |
 | 21 | P2 | Statistik planner tidak pernah dikumpulkan | `db_daily_audit.py` | 0,5 d | Plan stabil | Planner salah pilih |
-| 22 | P2 | Dua library charting (1,6 MB) | Frontend | 2 d | −0,4–1,2 MB | First load lambat |
+| 22 | P2 | Recharts **eager** 407 kB di 3 rute utama (ECharts sudah lazy — koreksi) | Frontend | 1 d | Payload awal `/`, `/foreign`, `/[ticker]` turun ±407 kB | First load lambat |
 | 23 | P2 | Kelly guardrail `spread`/`turnover` dead code | `scanner.py` | 0,5 d | Kontrol risiko aktif | Alokasi terlalu besar di saham tipis |
 | 24 | P2 | `idx_index_summary` 152 hari vs klaim 252 | Dokumentasi/kode | 0,5 d | Ekspektasi benar | Drawdown under-estimate |
 | 25 | P2 | VCP `ma200 = ma150` double-count | `scanner.py:802` | 0,5 d | Skor benar untuk IPO | Bug laten |
@@ -695,6 +805,16 @@ Kombinasi ini menghasilkan UI yang menampilkan **angka probabilitas yang bukan p
 | 27 | P2 | `ai_signal_audit` kosong | Backend | 1 d | Audit trail | Tidak ada forensik model |
 | 28 | P2 | Log handler ganda | `scanner.py` | 0,2 d | Log bersih | Diagnosis sulit |
 | 29 | P2 | `SECTOR_INDEX_MAP` substring order-fragile | `foreign_flow.py` | 0,5 d | Aman saat sektor baru | Salah map laten |
+| 30 | **P1** | `/api/bandar/screener-v2` **≥300 round-trip/request**; `confluence-screener` ±104+ dan cache-nya dead code | Backend | 3 d | Beban DB turun drastis | Connection pool habis saat beban |
+| 31 | **P1** | `/api/bandar/causality/{t}` **selalu timeout 30 s** saat cache miss (8/68 rute warm-up gagal) | Backend | 2 d | Fitur kausalitas hidup | Endpoint praktis mati |
+| 32 | **P1** | Cacat TTL L1: decorator 300 s dilayani 3600 s dari memori (terbukti empiris) | `core/cache.py:152,181` | 1 d | Staleness terkendali | Data pra-pipeline disajikan sampai 1 jam |
+| 33 | P1 | `shareholders:*`, `nyangkut*`, `ticker_search:*`, `confluence_v2:*` tidak pernah di-invalidate | `run_daily.sh:137-143` | 0,5 d | Invalidasi lengkap | Data basi pasca-pipeline |
+| 34 | P1 | `flushdb` menghapus counter rate-limit + flag auth-gate | `run_daily.sh:145` | 0,3 d | Limit tidak reset tiap malam | Rate limit dapat dilewati harian |
+| 35 | P2 | Root bundle 551 kB raw / 169 kB gzip dikirim ke **setiap** rute | Frontend | 3 d | Payload semua rute turun | Lever performa terbesar belum digarap |
+| 36 | P2 | Tidak ada indeks `broker_activity.participant_type`; `ILIKE '%asing%'` jadi long pole | DB | 0,5 d | `sectors/history` lebih cepat | Seq scan berulang |
+| 37 | P2 | Dua engine SQLAlchemy = maks 60 koneksi ke DB yang sama | Backend | 1 d | Pool terkendali | Kehabisan koneksi saat beban |
+| 38 | P2 | Semua halaman `'use client'` tanpa prefetch RSC; `[ticker]` prefetch 4 panggilan + polling 60 s; `/admin` refetch on focus | Frontend | 3 d | Waktu-ke-konten turun | Server jadi beban per user |
+| 39 | P2 | Pipeline tidak tahan reboot (19 Okt mati di tengah ETL, tanpa resume/retry) | `run_daily.sh` | 2 d | Pipeline pulih sendiri | Kehilangan data harian tanpa alarm |
 
 ---
 
@@ -709,6 +829,9 @@ Kombinasi ini menghasilkan UI yang menampilkan **angka probabilitas yang bukan p
 5. **Perbaiki `auto_retrain.py`** agar memanggil signature argparse yang benar; tambahkan acceptance gate (ROC-AUC, PR-AUC, Brier vs model aktif) dan rollback otomatis.
 6. **Perbaiki MFI** (`np.where(neg == 0, 100, ...)` untuk kasus tanpa hari turun) dan tambahkan unit test untuk seri monoton naik/turun/flat.
 7. **Satu sumber kebenaran foreign flow.** Pilih `broker_flow` (per-broker, dapat direkonsiliasi) atau `prices` (per-emiten), lalu dokumentasikan. Jangan biarkan dua panel memakai sumber berbeda.
+8. **Perbaiki TTL cache L1** (`core/cache.py:152,181`): teruskan `ttl_seconds` ke `TTLCache.set` agar decorator 300 s benar-benar 300 s (saat ini dilayani L1 selama 3600 s — terbukti empiris). Sekaligus ganti `UnifiedCache.clear()` (`:216,220`) dan `run_daily.sh:145` dari `flushdb` ke penghapusan per-namespace, karena `flushdb` ikut mereset counter rate-limit dan flag auth-gate.
+9. **Lengkapi daftar invalidasi**: tambahkan `shareholders:*`, `nyangkut*`, `ticker_search:*`, `confluence_v2:*` ke step 7 — keempatnya ber-decorator `@cached` tetapi tidak pernah dibersihkan.
+10. **Keluarkan `causality` dan `screener-v2` dari jalur request** (30 s timeout; ≥300 round-trip per request) → pindahkan ke job async ber-cache sesuai F.2 butir 13.
 
 ### F.2 Jangka Menengah (1–3 bulan) — *make it trustworthy*
 
@@ -750,6 +873,12 @@ Kombinasi ini menghasilkan UI yang menampilkan **angka probabilitas yang bukan p
 | 13 | Kelly | Tiga guardrail likuiditas | Dua di antaranya dead code (`spread`, `turnover`) | Implementasikan atau hapus klaim |
 | 14 | Data dictionary | Tidak ada | Unit: `volume` lembar, `value` Rupiah, `foreign_*` lembar | Tambahkan tabel unit & constraint |
 | 15 | `run_daily.sh` | ETL gagal = warning | DB mati tetap dianggap lanjut | Dokumentasikan kebijakan fatal/non-fatal |
+| 16 | `warm_cache.py:19` | `DATABASE_URL` hardcoded dengan kredensial di dalam sumber | Kredensial tertanam di repo (juga `README.md:213`) | Pindahkan ke environment variable |
+| 17 | Kebijakan cache | Tidak ada | TTL tersebar 300–28.800 s, browser 30 s, sebagian endpoint `no-store` | Tulis matriks TTL per jenis data + alasan |
+| 18 | Kebijakan charting | Tidak ada | Recharts eager, ECharts lazy — dua stack hidup | Dokumentasikan kapan memakai yang mana |
+| 19 | Inventaris endpoint | Tidak ada | 82 endpoint aktif, 9 di antaranya mutasi state | Hasilkan daftar + pemilik + ekspektasi latensi |
+| 20 | SOP ETL | Tidak ada | ETL = 74% wall-clock, throughput 2,7 rekord/detik | Dokumentasikan long pole + rencana optimasi |
+| 21 | Ketahanan pipeline | Tidak disebutkan | Tidak ada resume/retry pasca-reboot (19 Okt mati di tengah ETL) | Dokumentasikan prosedur pemulihan manual |
 
 ---
 
