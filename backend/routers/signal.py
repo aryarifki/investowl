@@ -2,7 +2,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 from datetime import date
-from typing import Optional, List
+from typing import Optional, List, Any
 import json
 import time
 import pandas as pd
@@ -19,6 +19,18 @@ def refresh_signal_cache():
     """Invalidasi seluruh cache sinyal agar sinkron instan dengan hasil scan terbaru."""
     cleared = invalidate_cache("signal:*")
     return {"status": "ok", "cleared_keys": cleared}
+
+def _normalize_prob(value: Any) -> Optional[float]:
+    """Normalisasi ml_win_prob ke skala 0..1. None tetap None -> UI "N/A".
+
+    NULL berarti model tidak menghasilkan probabilitas (AI nonaktif / model
+    tidak termuat). Jangan diganti 0,0 — itu menampilkan "0% win" menyesatkan.
+    """
+    if value is None:
+        return None
+    prob = float(value)
+    return round(prob / 100.0, 4) if prob > 1.0 else prob
+
 
 @router.get("/daily")
 @cached(ttl_seconds=300, prefix="signal")
@@ -50,10 +62,7 @@ def get_daily_signals(limit: int = 100, db: Session = Depends(get_db)):
     for r in rows:
         features = r.features_snapshot if isinstance(r.features_snapshot, dict) else json.loads(r.features_snapshot or "{}")
         
-        prob = float(r.ml_win_prob) if r.ml_win_prob is not None else 0.0
-        # Normalisasi ke skala 0..1 jika tersimpan dalam skala 0..100
-        if prob > 1.0:
-            prob = round(prob / 100.0, 4)
+        prob = _normalize_prob(r.ml_win_prob)
 
         signals.append({
             "ticker": r.ticker,

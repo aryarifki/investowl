@@ -35,7 +35,7 @@ interface ActiveSignal {
   sector_notes?: string;
   persistence_5d?: number;
   turnover_idr?: number;
-  ml_win_prob?: number;
+  ml_win_prob?: number | null;
   cmf: number | null;
   mfi: number | null;
   rsi: number | null;
@@ -48,7 +48,7 @@ interface DailySignalRow {
   ticker: string;
   date: string;
   ml_label: string;
-  ml_win_prob: number;
+  ml_win_prob: number | null;
   composite_score: number;
   scores: {
     technical: number;
@@ -257,6 +257,7 @@ export default function DailyAlgoSignalsTab() {
                         {item.ml_win_prob !== undefined && (
                           <div className="text-[9px] font-mono mt-0.5 text-[var(--md-sys-color-on-surface-variant)]">
                             {(() => {
+                              if (item.ml_win_prob === null) return "N/A";
                               const norm = item.ml_win_prob > 1.0 ? item.ml_win_prob / 100.0 : item.ml_win_prob;
                               return `${(norm * 100).toFixed(0)}% Win`;
                             })()}
@@ -468,7 +469,7 @@ export default function DailyAlgoSignalsTab() {
                         {(() => {
                           const raw = row.ml_win_prob;
                           if (raw === null || raw === undefined) {
-                            return <span className="text-[var(--md-sys-color-on-surface-variant)] opacity-50">-</span>;
+                            return <span className="text-[var(--md-sys-color-on-surface-variant)] opacity-50">N/A</span>;
                           }
                           const norm = raw > 1.0 ? raw / 100.0 : raw;
                           const color = norm >= 0.55 ? "text-emerald-700 dark:text-emerald-400" : norm >= 0.45 ? "text-amber-700 dark:text-amber-400" : "text-[var(--md-sys-color-on-surface-variant)]";

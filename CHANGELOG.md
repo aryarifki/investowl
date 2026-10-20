@@ -9,6 +9,12 @@ Seluruh perubahan penting pada proyek **Re-Tracker (The Investowl)** didokumenta
 ### 🔧 Pemulihan Sinyal: Skor Kelayakan & Exit CRASH (Audit P0-1, P0-3)
 
 #### Diperbaiki (Fixed)
+- **P0-4 — Probabilitas ML karangan (`storage.py`, `signal.py`, UI)**
+  - Masalah: 5.574/9.196 baris menyimpan `ml_win_prob = composite_score` saat model AI tidak tersedia; label WIN/HOLD/LOSS ikut diturunkan dari angka palsu.
+  - Solusi: simpan `NULL` + label `NULL`, UI menampilkan **N/A**; API mengembalikan `null` (bukan `0.0`). Feature flag `ML_PROB_HONEST_NULL`.
+  - Data historis: 5.613 baris dikoreksi dengan backup `analytics_daily_signals_p04_backup`.
+  - Temuan sampingan: `ml_label VARCHAR(10)` terlalu pendek untuk `HIGH_CONVICTION` → dilebarkan ke `VARCHAR(20)`.
+  - ADR: `SMtracker/docs/adr/0003-ml-prob-honest-null.md`.
 - **P0-1 — Sinyal mustahil saat CRASH (`scanner.py`, repo SMtracker)**
   - Masalah: `score = raw × regime_multiplier` (0,65 saat CRASH) dibandingkan dengan threshold absolut 75 → skor maksimum 65, nol sinyal sejak 2026-10-09.
   - Solusi: kelayakan memakai `raw_score`; `regime_score` disimpan untuk ranking. Feature flag `SCORING_THRESHOLD_FIX`.
