@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 from typing import List, Dict, Any
+import numpy as np
 from fastapi import APIRouter, Depends, Query, HTTPException
 from sqlalchemy import text
 from sqlalchemy.orm import Session
@@ -101,8 +102,22 @@ def _evaluate_market_state(timeline: List[Dict[str, Any]]) -> str:
     RECOVERY_FLOOR_FLOW = 1.00e12
     CONVICTION_REL_FRACTION = 0.15
 
+    # Follow-up P0-7: mode ambang 3/5-hari — nilai identik dengan scanner.py.
+    # `hybrid_p5_p15` = min(lantai absolut, persentil bergulir point-in-time).
+    EXODUS_THRESHOLD_MODE_DEFAULT = "absolute"
+    EXODUS_THRESHOLD_MODE_HYBRID = "hybrid_p5_p15"
+    EXODUS_THRESHOLD_WINDOW = 252
+    EXODUS_THRESHOLD_MIN_OBS = 60
+    EXODUS_PCTL_3D = 5.0
+    EXODUS_PCTL_5D = 15.0
+
     exit_fix = bool(get_flag("EXODUS_EXIT_FIX", True))
     recovery_fix = bool(get_flag("EXODUS_RECOVERY_FIX", True))
+    threshold_mode = str(
+        get_flag("EXODUS_THRESHOLD_MODE", EXODUS_THRESHOLD_MODE_DEFAULT)
+    ).strip().lower()
+    flow_3d_history: List[float] = []
+    flow_5d_history: List[float] = []
     in_crash_mode = False
     consec_positive = 0
     cumulative_exodus = 0.0
@@ -137,7 +152,22 @@ def _evaluate_market_state(timeline: List[Dict[str, Any]]) -> str:
         base_ihsg = timeline[start_5d]["ihsg_close"]
         ihsg_drop_5d = ((ihsg - base_ihsg) / base_ihsg) * 100.0 if base_ihsg > 0 else 0.0
 
-        is_crash_trigger = (flow <= CRASH_1D_THRESHOLD) or (flow_3d <= CRASH_3D_THRESHOLD)
+        # Follow-up P0-7: ambang hybrid hanya dari data sebelum hari ini.
+        thr_3d = CRASH_3D_THRESHOLD
+        thr_5d = WARNING_5D_THRESHOLD
+        if threshold_mode == EXODUS_THRESHOLD_MODE_HYBRID:
+            if len(flow_3d_history) >= EXODUS_THRESHOLD_MIN_OBS:
+                thr_3d = min(
+                    thr_3d,
+                    float(np.percentile(flow_3d_history[-EXODUS_THRESHOLD_WINDOW:], EXODUS_PCTL_3D)),
+                )
+            if len(flow_5d_history) >= EXODUS_THRESHOLD_MIN_OBS:
+                thr_5d = min(
+                    thr_5d,
+                    float(np.percentile(flow_5d_history[-EXODUS_THRESHOLD_WINDOW:], EXODUS_PCTL_5D)),
+                )
+
+        is_crash_trigger = (flow <= CRASH_1D_THRESHOLD) or (flow_3d <= thr_3d)
 
         # P0-3: recovery gagal — harga menembus low episode > 2% -> kembali CRASH
         if (exit_fix and not in_crash_mode and episode_low > 0
@@ -249,7 +279,7 @@ def _evaluate_market_state(timeline: List[Dict[str, Any]]) -> str:
             # Tetap terkunci di status CRASH selama krisis belum terkonfirmasi pulih
             state = "CRASH"
         # Prioritas 4: WARNING (distribusi tersembunyi akumulasi 5 hari <= -3.0T, penurunan IHSG < 3%)
-        elif flow_5d <= WARNING_5D_THRESHOLD and abs(ihsg_drop_5d) < 3.0:
+        elif flow_5d <= thr_5d and abs(ihsg_drop_5d) < 3.0:
             state = "WARNING"
         elif flow <= WARNING_1D_THRESHOLD:
             state = "WARNING"
@@ -259,6 +289,8 @@ def _evaluate_market_state(timeline: List[Dict[str, Any]]) -> str:
 
         # Simpan status harian pada masing-masing data point timeline (UX improvement)
         row["market_state"] = state
+        flow_3d_history.append(flow_3d)
+        flow_5d_history.append(flow_5d)
 
     return state
 
