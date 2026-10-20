@@ -24,9 +24,14 @@ Seluruh perubahan penting pada proyek **Re-Tracker (The Investowl)** didokumenta
   - Solusi: exit ke WARNING setelah 8 sesi tanpa crash-trigger **dan** tanpa low harga baru; re-entry bila harga tembus low episode > 2%. Feature flag `EXODUS_EXIT_FIX`.
   - Verifikasi: distribusi 1.031 sesi CRASH 16,20% → 8,15%, episode terpanjang 151 → 22 sesi; parity backend↔scanner 42 tanggal tanpa beda.
   - ADR: `SMtracker/docs/adr/0002-exodus-exit-crash.md`.
+- **P0-2 — Jalur pemulihan `BOTTOMING → CONFIRMED_BOTTOM` mati (`backend/routers/forensic.py`)**
+  - Masalah: conviction masuk BOTTOMING `3% × |exodus|` dan konfirmasi `5% × exodus` tumbuh mengikuti kedalaman krisis; pada eksodus 60–72 T menjadi 1,8–3,6 T, di atas inflow 5-hari terbaik (3,351 T). `CONFIRMED_BOTTOM` 0/1.031 sesi.
+  - Solusi: jangkar point-in-time `best_5d_inflow`; konfirmasi `max(1,0 T, 60% × anchor)`; conviction `max(0,3 T, 15% × anchor)`. Syarat harga tidak diubah. Flag `EXODUS_RECOVERY_FIX`.
+  - Verifikasi: 5 unit test sintetis baru (konfirmasi tercapai pada eksodus 42 T, gagal di aturan lama; entry eksodus 60 T hanya hidup dengan flag ON; arus tipis tidak konfirmasi; harga jebol membatalkan; tanpa lookahead). Replay 1.031 sesi flag OFF = baseline P0-3 persis; parity scanner↔backend 1.031/1.031 untuk kedua nilai flag; suite backend 86 lulus.
+  - ADR: `SMtracker/docs/adr/0007-recovery-relative-threshold.md`.
 
 #### Catatan
-- `CONFIRMED_BOTTOM` masih 0 kejadian — perbaikan ambang pemulihan dijadwalkan di P0-2.
+- `CONFIRMED_BOTTOM` historis tetap 0: satu-satunya episode BOTTOMING (2026-02-23) gagal karena harga benar-benar jebol pada 2026-03-02 — bukan karena ambang. Mekanisme kini terbukti hidup lewat unit test sintetis.
 - Threshold per regime tidak berubah (60/65/70/75); yang diperbaiki adalah skala skor yang dibandingkan.
 
 ---

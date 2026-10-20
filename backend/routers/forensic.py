@@ -95,12 +95,20 @@ def _evaluate_market_state(timeline: List[Dict[str, Any]]) -> str:
     CLIMACTIC_THRESHOLD = 1.20 * 1e12       # P99 (1% hari akumulasi terbaik)
     # P0-3: 8 = p75 jarak antar crash-trigger (7) + 1, basis 1.031 sesi.
     EXIT_QUIET_SESSIONS = 8
+    # P0-2: ambang pemulihan relatif inflow 5-hari terbaik (audit F.1 #2),
+    # bukan persentase kedalaman exodus. Nilai harus identik dengan scanner.py.
+    RECOVERY_REL_FRACTION = 0.60
+    RECOVERY_FLOOR_FLOW = 1.00e12
+    CONVICTION_REL_FRACTION = 0.15
 
     exit_fix = bool(get_flag("EXODUS_EXIT_FIX", True))
+    recovery_fix = bool(get_flag("EXODUS_RECOVERY_FIX", True))
     in_crash_mode = False
     consec_positive = 0
     cumulative_exodus = 0.0
     state = "NORMAL"
+    # P0-2: inflow 5-hari terbaik yang sudah terlihat (point-in-time)
+    best_5d_inflow = 0.0
 
     # Post-bottoming monitoring variables
     recovery_test_counter = 0
@@ -124,6 +132,8 @@ def _evaluate_market_state(timeline: List[Dict[str, Any]]) -> str:
 
         start_5d = max(0, i - 4)
         flow_5d = sum(r["daily_flow"] for r in timeline[start_5d : i + 1])
+        # P0-2: jangkar inflow historis — hanya data yang sudah terlihat
+        best_5d_inflow = max(best_5d_inflow, flow_5d)
         base_ihsg = timeline[start_5d]["ihsg_close"]
         ihsg_drop_5d = ((ihsg - base_ihsg) / base_ihsg) * 100.0 if base_ihsg > 0 else 0.0
 
@@ -182,7 +192,14 @@ def _evaluate_market_state(timeline: List[Dict[str, Any]]) -> str:
                 consec_positive = 0  # Reset konsekutif agar tidak langsung re-trigger besok
             # Hari terakhir pengawasan (countdown = 1)
             elif recovery_test_counter == 1:
-                recovery_threshold = 0.05 * bottom_reference_exodus
+                if recovery_fix:
+                    # P0-2: 60% inflow 5-hari terbaik (point-in-time)
+                    recovery_threshold = max(
+                        RECOVERY_FLOOR_FLOW,
+                        RECOVERY_REL_FRACTION * best_5d_inflow,
+                    )
+                else:
+                    recovery_threshold = 0.05 * bottom_reference_exodus
                 if cumulative_recovery_flow >= recovery_threshold and ihsg >= bottom_reference_price:
                     state = "CONFIRMED_BOTTOM"
                     in_crash_mode = False
@@ -198,7 +215,13 @@ def _evaluate_market_state(timeline: List[Dict[str, Any]]) -> str:
         # Prioritas 3: BOTTOMING (setelah krisis, 2 hari positif dengan conviction & absorpsi/stabilisasi)
         elif in_crash_mode and consec_positive >= 2:
             prev_flow = timeline[i - 1]["daily_flow"] if i > 0 else 0.0
-            conviction_thresh = max(CONVICTION_FLOOR, 0.03 * abs(cumulative_exodus))
+            if recovery_fix:
+                conviction_thresh = max(
+                    CONVICTION_FLOOR,
+                    CONVICTION_REL_FRACTION * best_5d_inflow,
+                )
+            else:
+                conviction_thresh = max(CONVICTION_FLOOR, 0.03 * abs(cumulative_exodus))
             has_conviction = (flow >= conviction_thresh) or ((flow + prev_flow) >= 2.0 * conviction_thresh)
 
             # Dual-path konfirmasi: Climactic Absorption (>= 1.2T) atau Price Stabilization (close >= prev * 0.99)

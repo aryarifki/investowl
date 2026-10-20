@@ -106,20 +106,28 @@ def test_evaluate_market_state_unit_logic():
     assert _evaluate_market_state(timeline_slow_bleed) == "CRASH"
 
     # 7. Successful Recovery Testing -> CONFIRMED_BOTTOM
+    # P0-2: ambang pemulihan = max(1,0 T, 60% inflow 5-hari terbaik) -> 1,0 T di sini.
     timeline_confirmed = [
         {"daily_flow": -3.0e12, "ihsg_close": 6000.0},   # CRASH (-3.0T)
         {"daily_flow": 0.4e12, "ihsg_close": 5950.0},   # Day 1
-        {"daily_flow": 0.5e12, "ihsg_close": 5980.0},   # Day 2 -> BOTTOMING (exodus = 3T, 5% = 0.15T)
-        {"daily_flow": 0.1e12, "ihsg_close": 6000.0},   # Recovery Day 1 (RECOVERY_TESTING)
-        {"daily_flow": 0.1e12, "ihsg_close": 6020.0},   # Recovery Day 2 (RECOVERY_TESTING)
-        {"daily_flow": 0.1e12, "ihsg_close": 6030.0},   # Recovery Day 3 (RECOVERY_TESTING)
-        {"daily_flow": 0.1e12, "ihsg_close": 6040.0},   # Recovery Day 4 (RECOVERY_TESTING)
-        {"daily_flow": 0.1e12, "ihsg_close": 6050.0},   # Recovery Day 5 -> CONFIRMED_BOTTOM!
+        {"daily_flow": 0.5e12, "ihsg_close": 5980.0},   # Day 2 -> BOTTOMING
+        {"daily_flow": 0.25e12, "ihsg_close": 6000.0},  # Recovery Day 1 (RECOVERY_TESTING)
+        {"daily_flow": 0.25e12, "ihsg_close": 6020.0},  # Recovery Day 2 (RECOVERY_TESTING)
+        {"daily_flow": 0.25e12, "ihsg_close": 6030.0},  # Recovery Day 3 (RECOVERY_TESTING)
+        {"daily_flow": 0.25e12, "ihsg_close": 6040.0},  # Recovery Day 4 (RECOVERY_TESTING)
+        {"daily_flow": 0.25e12, "ihsg_close": 6050.0},  # Day 5: 1,25 T >= 1,0 T -> CONFIRMED_BOTTOM
     ]
     assert _evaluate_market_state(timeline_confirmed) == "CONFIRMED_BOTTOM"
     assert timeline_confirmed[2]["market_state"] == "BOTTOMING"
     assert timeline_confirmed[3]["market_state"] == "RECOVERY_TESTING"
     assert timeline_confirmed[7]["market_state"] == "CONFIRMED_BOTTOM"
+
+    # 8. Arus pemulihan terlalu tipis (0,1 T/hari = 0,5 T < floor 1,0 T) -> CRASH
+    timeline_weak_recovery = [dict(row) for row in timeline_confirmed[:3]] + [
+        {"daily_flow": 0.1e12, "ihsg_close": 6000.0 + i * 10} for i in range(5)
+    ]
+    assert _evaluate_market_state(timeline_weak_recovery) == "CRASH"
+    assert not any(r["market_state"] == "CONFIRMED_BOTTOM" for r in timeline_weak_recovery)
 
 
 def test_refresh_forensic_cache_endpoint():
