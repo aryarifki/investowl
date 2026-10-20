@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from database import get_db
 from core.cache import TTLCache
+from core.feature_flags import get_flag
 
 logger = logging.getLogger(__name__)
 
@@ -64,11 +65,14 @@ def _evaluate_market_state(timeline: List[Dict[str, Any]]) -> str:
     
     Logika PRD v3.2 (Data-Driven Calibration):
     - NORMAL: Daily Net Flow > -1.0 Trillion IDR (~85% hari bursa).
-    - WARNING: Cumulative 5-day Net Flow <= -3.0 Trillion IDR (Hidden Distribution), atau Daily Flow <= -1.0 Trillion IDR (P15 outflow).
+    - WARNING: Cumulative 5-day Net Flow <= -2.0 Trillion IDR (Hidden Distribution), atau Daily Flow <= -1.0 Trillion IDR (P15 outflow).
     - CRASH (Forced Liquidation / Panic):
       * Single-day massive outflow <= -2.50 Trillion IDR (P3 extreme outflow), ATAU
       * Cumulative 3-day outflow <= -3.00 Trillion IDR (Slow Bleed Crisis),
       keduanya mengaktifkan crash latch-on sampai terjadi konfirmasi pemulihan institusional.
+      Exit (P0-3): latch dilepas ke WARNING bila tidak ada crash-trigger DAN tidak ada
+      low harga baru selama EXIT_QUIET_SESSIONS (8) sesi; harga < low episode x 0,98
+      mengembalikan status ke CRASH (recovery gagal).
     - BOTTOMING (Capitulation Trigger): Setelah CRASH, 2 hari berturut-turut positif dengan institutional conviction
       (threshold >= max(300 Miliar IDR, 3% * cumulative_exodus)) dan salah satu dari:
       * Climactic Absorption (>= +1.20 Trillion IDR / P99 inflow), ATAU
@@ -89,7 +93,10 @@ def _evaluate_market_state(timeline: List[Dict[str, Any]]) -> str:
     WARNING_5D_THRESHOLD = -2.00 * 1e12     # 5-day cumulative hidden distribution (tangkap slow bleed lebih awal)
     CONVICTION_FLOOR = 300_000_000_000      # 300 Miliar IDR (selektif, hindari false bottoming)
     CLIMACTIC_THRESHOLD = 1.20 * 1e12       # P99 (1% hari akumulasi terbaik)
+    # P0-3: 8 = p75 jarak antar crash-trigger (7) + 1, basis 1.031 sesi.
+    EXIT_QUIET_SESSIONS = 8
 
+    exit_fix = bool(get_flag("EXODUS_EXIT_FIX", True))
     in_crash_mode = False
     consec_positive = 0
     cumulative_exodus = 0.0
@@ -100,6 +107,11 @@ def _evaluate_market_state(timeline: List[Dict[str, Any]]) -> str:
     bottom_reference_price = 0.0
     bottom_reference_exodus = 0.0
     cumulative_recovery_flow = 0.0
+
+    # P0-3: memori episode krisis untuk exit & re-entry berbasis harga
+    episode_low = 0.0
+    sessions_since_low = 0
+    sessions_since_trigger = 0
 
     for i in range(len(timeline)):
         row = timeline[i]
@@ -117,9 +129,31 @@ def _evaluate_market_state(timeline: List[Dict[str, Any]]) -> str:
 
         is_crash_trigger = (flow <= CRASH_1D_THRESHOLD) or (flow_3d <= CRASH_3D_THRESHOLD)
 
-        # Lacak akumulasi eksodus modal asing selama mode crash aktif (hanya hitung outflow riil < 0)
-        if is_crash_trigger:
+        # P0-3: recovery gagal — harga menembus low episode > 2% -> kembali CRASH
+        if (exit_fix and not in_crash_mode and episode_low > 0
+                and ihsg < episode_low * 0.98):
             in_crash_mode = True
+            sessions_since_trigger = 0
+            sessions_since_low = 0
+            episode_low = ihsg
+
+        if is_crash_trigger:
+            if not in_crash_mode or episode_low <= 0:
+                episode_low = ihsg
+                sessions_since_low = 0
+            in_crash_mode = True
+            sessions_since_trigger = 0
+        else:
+            sessions_since_trigger += 1
+
+        if in_crash_mode:
+            if ihsg < episode_low:
+                episode_low = ihsg
+                sessions_since_low = 0
+            elif not is_crash_trigger:
+                sessions_since_low += 1
+
+        # Lacak akumulasi eksodus modal asing selama mode crash aktif (hanya hitung outflow riil < 0)
         if in_crash_mode and flow < 0:
             cumulative_exodus += flow
 
@@ -180,6 +214,14 @@ def _evaluate_market_state(timeline: List[Dict[str, Any]]) -> str:
                 cumulative_recovery_flow = 0.0
             else:
                 state = "CRASH"
+        elif (exit_fix and in_crash_mode
+                and sessions_since_trigger >= EXIT_QUIET_SESSIONS
+                and sessions_since_low >= EXIT_QUIET_SESSIONS):
+            # P0-3: impuls krisis berhenti (tanpa trigger & tanpa low baru 8 sesi)
+            state = "WARNING"
+            in_crash_mode = False
+            cumulative_exodus = 0.0
+            consec_positive = 0
         elif in_crash_mode:
             # Tetap terkunci di status CRASH selama krisis belum terkonfirmasi pulih
             state = "CRASH"

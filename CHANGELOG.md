@@ -4,6 +4,27 @@ Seluruh perubahan penting pada proyek **Re-Tracker (The Investowl)** didokumenta
 
 ---
 
+## [1.9.3] - 2026-10-20
+
+### 🔧 Pemulihan Sinyal: Skor Kelayakan & Exit CRASH (Audit P0-1, P0-3)
+
+#### Diperbaiki (Fixed)
+- **P0-1 — Sinyal mustahil saat CRASH (`scanner.py`, repo SMtracker)**
+  - Masalah: `score = raw × regime_multiplier` (0,65 saat CRASH) dibandingkan dengan threshold absolut 75 → skor maksimum 65, nol sinyal sejak 2026-10-09.
+  - Solusi: kelayakan memakai `raw_score`; `regime_score` disimpan untuk ranking. Feature flag `SCORING_THRESHOLD_FIX`.
+  - Verifikasi: replay 2026-10-15 → 3 sinyal (sebelumnya 0); flag off identik 247/247 baris.
+- **P0-3 — `CRASH` terkunci 151 sesi (`backend/routers/forensic.py`)**
+  - Masalah: latch CRASH hanya lepas lewat syarat pemulihan 5% × ekodus (4,0–4,5 T) yang mustahil (inflow 5-hari terbaik 3,351 T).
+  - Solusi: exit ke WARNING setelah 8 sesi tanpa crash-trigger **dan** tanpa low harga baru; re-entry bila harga tembus low episode > 2%. Feature flag `EXODUS_EXIT_FIX`.
+  - Verifikasi: distribusi 1.031 sesi CRASH 16,20% → 8,15%, episode terpanjang 151 → 22 sesi; parity backend↔scanner 42 tanggal tanpa beda.
+  - ADR: `SMtracker/docs/adr/0002-exodus-exit-crash.md`.
+
+#### Catatan
+- `CONFIRMED_BOTTOM` masih 0 kejadian — perbaikan ambang pemulihan dijadwalkan di P0-2.
+- Threshold per regime tidak berubah (60/65/70/75); yang diperbaiki adalah skala skor yang dibandingkan.
+
+---
+
 ## [1.9.2] - 2026-10-19
 
 ### 🦉 Universal Deep Purge Cache Synchronization, Master "Sync" Button & Radar Edge Case Hardening
