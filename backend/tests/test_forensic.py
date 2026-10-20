@@ -138,3 +138,13 @@ def test_refresh_forensic_cache_endpoint():
     assert data["status"] == "ok"
 
 
+
+
+def test_exodus_lookback_limit_modes():
+    """Hybrid butuh histori penuh; absolute mempertahankan window lama."""
+    from routers.forensic import _exodus_lookback_limit
+
+    assert _exodus_lookback_limit(45, "absolute") == 45
+    assert _exodus_lookback_limit(90, "  ABSOLUTE ") == 90
+    assert _exodus_lookback_limit(45, "hybrid_p5_p15") == 5000
+    assert _exodus_lookback_limit(45, "mode_tak_dikenal") == 45

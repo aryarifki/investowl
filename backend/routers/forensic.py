@@ -295,6 +295,18 @@ def _evaluate_market_state(timeline: List[Dict[str, Any]]) -> str:
     return state
 
 
+def _exodus_lookback_limit(days: int, threshold_mode: str) -> int:
+    """Jumlah sesi yang diambil untuk menghitung state Exodus.
+
+    Mode `absolute` mempertahankan perilaku lama: state dihitung pada window
+    tampilan (`days`). Mode `hybrid_p5_p15` butuh konteks histori yang sama
+    dengan scanner (persentil 252 sesi + latch P0-3), jadi seluruh histori
+    diambil dan hanya `days` terakhir yang ditampilkan.
+    """
+    mode = str(threshold_mode or "absolute").strip().lower()
+    return 5000 if mode == "hybrid_p5_p15" else days
+
+
 @router.get("/foreign-exodus")
 def get_foreign_exodus_radar(
     days: int = Query(default=45, ge=10, le=90),
@@ -307,11 +319,14 @@ def get_foreign_exodus_radar(
         return cached_data
 
     try:
+        threshold_mode = str(get_flag("EXODUS_THRESHOLD_MODE", "absolute"))
+        lookback_limit = _exodus_lookback_limit(days, threshold_mode)
+
         # 1. Query Makro: IHSG Close dan True Foreign Net Flow (prices + idx_index_summary)
         # Math: SUM((foreign_buy - foreign_sell) * VWAP/close) in IDR. Aliran negatif = capital outflow (exodus).
         q_macro = text("""
             WITH latest_dates AS (
-                SELECT DISTINCT date FROM prices ORDER BY date DESC LIMIT :days
+                SELECT DISTINCT date FROM prices ORDER BY date DESC LIMIT :lookback
             )
             SELECT p.date,
                    ROUND(s.close, 2) as ihsg_close,
@@ -327,7 +342,7 @@ def get_foreign_exodus_radar(
             GROUP BY p.date, s.close
             ORDER BY p.date ASC
         """)
-        rows = db.execute(q_macro, {"days": days}).fetchall()
+        rows = db.execute(q_macro, {"lookback": lookback_limit}).fetchall()
 
         timeline: List[Dict[str, Any]] = []
         running_cumulative = 0.0
@@ -371,6 +386,15 @@ def get_foreign_exodus_radar(
 
         # 2. Hitung State Machine (sekaligus mengisi field 'market_state' di tiap row timeline)
         market_state = _evaluate_market_state(timeline)
+
+        # Mode hybrid menghitung state pada seluruh histori; tampilkan hanya `days`
+        # sesi terakhir dan rebase cumulative_flow agar grafik tetap per window.
+        if len(timeline) > days:
+            start = len(timeline) - days
+            base_cum = timeline[start - 1]["cumulative_flow"] if start > 0 else 0.0
+            timeline = timeline[start:]
+            for row in timeline:
+                row["cumulative_flow"] -= base_cum
 
         # 3. Query Mikro: Top 5 Broker Asing dengan Net Sell Tertinggi (14 hari terakhir)
         q_culprits = text("""
