@@ -654,11 +654,8 @@ def purge_cache(pattern: str = "*", purge_cloudflare: bool = True):
         except Exception:
             pass
 
-        if cache.is_redis_available and cache._redis:
-            try:
-                cache._redis.flushdb()
-            except Exception:
-                pass
+        # `cache.clear()` di atas sudah melakukan SCAN+UNLINK dan
+        # mempertahankan rate_limit:* / setting:*.
 
     # Cloudflare Edge Purge
     cf_res = None

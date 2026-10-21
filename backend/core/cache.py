@@ -34,6 +34,30 @@ def _get_shared_redis() -> Optional[redis.Redis]:
         return None
 
 
+# Runtime state yang TIDAK boleh ikut terhapus saat cache dibersihkan.
+PROTECTED_REDIS_PREFIXES: tuple[str, ...] = ("rate_limit:", "setting:")
+
+
+def _is_protected_redis_key(key: Any) -> bool:
+    text = key.decode("utf-8", errors="replace") if isinstance(key, bytes) else str(key)
+    return text.startswith(PROTECTED_REDIS_PREFIXES)
+
+
+def _safe_purge_redis(client: redis.Redis, *, batch_size: int = 500) -> int:
+    """SCAN + UNLINK seluruh key non-protected. Tidak pernah memakai FLUSHDB."""
+    deleted = 0
+    for key in client.scan_iter(match="*", count=batch_size):
+        if _is_protected_redis_key(key):
+            continue
+        unlink = getattr(client, "unlink", None)
+        if unlink is not None:
+            unlink(key)
+        else:  # pragma: no cover - redis-py lama
+            client.delete(key)
+        deleted += 1
+    return deleted
+
+
 class TTLCache:
     """Thread-safe Two-Tier Cache (L1 Memory + L2 Redis) with TTL and LRU Eviction.
     
@@ -205,10 +229,17 @@ class UnifiedCache:
         count = self._fallback.invalidate_by_pattern(pattern)
         if self.is_redis_available and self._redis:
             try:
-                keys = self._redis.keys(pattern)
-                if keys:
-                    self._redis.delete(*keys)
-                    count = max(count, len(keys))
+                redis_deleted = 0
+                for key in self._redis.scan_iter(match=pattern, count=500):
+                    if _is_protected_redis_key(key):
+                        continue
+                    unlink = getattr(self._redis, "unlink", None)
+                    if unlink is not None:
+                        unlink(key)
+                    else:  # pragma: no cover - redis-py lama
+                        self._redis.delete(key)
+                    redis_deleted += 1
+                count = max(count, redis_deleted)
             except Exception:
                 pass
         return count
@@ -217,7 +248,7 @@ class UnifiedCache:
         self._fallback.clear()
         if self.is_redis_available and self._redis:
             try:
-                self._redis.flushdb()
+                _safe_purge_redis(self._redis)
             except Exception:
                 pass
 

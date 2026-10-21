@@ -4,6 +4,19 @@ Seluruh perubahan penting pada proyek **Re-Tracker (The Investowl)** didokumenta
 
 ---
 
+## [Unreleased]
+
+### 🔧 Perbaikan Cache Redis: SCAN+UNLINK, bukan FLUSHDB (2026-10-21)
+
+#### Diperbaiki (Fixed)
+- **Cache purge tidak lagi menghapus state runtime (`core/cache.py`, `routers/system.py`)**
+  - Masalah: `UnifiedCache.clear()` dan endpoint `/api/logs/cache/purge?pattern=*` memakai `FLUSHDB`, sehingga `rate_limit:*` dan `setting:require_login_full_feature` ikut terhapus.
+  - Solusi: `_safe_purge_redis()` melakukan `SCAN` + `UNLINK` per key dan melewati prefix `rate_limit:*` / `setting:*`; `invalidate_by_pattern("*")` juga memakai filter yang sama.
+  - Verifikasi: backend **90/90** pytest lulus; unit test baru untuk `clear`/`invalidate_by_pattern`; integrasi Redis DB15 mempertahankan 2 key protected dan menghapus 2 key cache.
+  - Rollback: `git revert`; cache ephemeral, tidak ada perubahan skema/data.
+
+---
+
 ## [1.9.3] - 2026-10-20
 
 ### 🔧 Pemulihan Sinyal: Skor Kelayakan & Exit CRASH (Audit P0-1, P0-3)
