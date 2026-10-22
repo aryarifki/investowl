@@ -6,6 +6,17 @@ Seluruh perubahan penting pada proyek **Re-Tracker (The Investowl)** didokumenta
 
 ## [Unreleased]
 
+### 🧩 Signal Episode Read-Only View (2026-10-22)
+
+#### Ditambahkan (Added)
+- **`/api/signal/active` menampilkan satu episode per ticker (`backend/signal_episodes.py`, `routers/signal.py`)**
+  - Masalah: sinyal harian yang berulang untuk ticker yang sama tampil sebagai beberapa baris OPEN dan dapat dianggap posisi/sampel terpisah.
+  - Solusi: query read-only mengelompokkan baris OPEN per ticker; entry/TP/SL memakai anchor pertama, ditambah `confirmation_count` dan `last_confirmed_date`. Raw `signals`/`signal_outcomes` tidak diubah.
+  - Flag: `SIGNAL_EPISODE_VIEW=true`; rollback `FLAG_SIGNAL_EPISODE_VIEW=0` + restart backend.
+  - UI: badge `N× konfirmasi` pada kartu aktif.
+  - Verifikasi: test endpoint memastikan satu baris per ticker dan jumlah konfirmasi sama dengan total baris OPEN mentah.
+  - Rencana `episode_id` + cooldown: `SMtracker/docs/SIGNAL_EPISODES.md` (setelah canary).
+
 ### 🔧 Perbaikan Cache Redis: SCAN+UNLINK, bukan FLUSHDB (2026-10-21)
 
 #### Diperbaiki (Fixed)

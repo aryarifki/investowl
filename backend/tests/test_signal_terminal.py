@@ -3,6 +3,9 @@ from __future__ import annotations
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import text
+
+from idx_bandarmology import storage
 from main import app
 
 client = TestClient(app)
@@ -55,6 +58,34 @@ def test_get_active_signals():
         assert "stop_risk_pct" in first
         assert "risk_reward_ratio" in first
         assert first["status"] == "OPEN"
+
+
+def test_get_active_signals_episode_view():
+    """Read-only episode view: one row per ticker, confirmations counted."""
+    client.post("/api/signal/refresh")
+    resp = client.get("/api/signal/active?limit=5000")
+    assert resp.status_code == 200
+    data = resp.json()["data"]
+
+    tickers = [row["ticker"] for row in data]
+    assert len(tickers) == len(set(tickers))
+
+    with storage.engine.connect() as conn:
+        raw_counts = {
+            row.ticker: row.n
+            for row in conn.execute(text("""
+                SELECT ticker, COUNT(*) AS n
+                FROM signals
+                WHERE status = 'OPEN'
+                GROUP BY ticker
+            """)).fetchall()
+        }
+
+    assert len(data) == len(raw_counts)
+    for row in data:
+        assert row["confirmation_count"] == raw_counts[row["ticker"]]
+        assert row["last_confirmed_date"] is not None
+    assert sum(row["confirmation_count"] for row in data) == sum(raw_counts.values())
 
 
 def test_get_confluence_screener():

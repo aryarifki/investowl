@@ -11,6 +11,8 @@ from database import get_db
 from idx_bandarmology import storage, analysis
 from routers.bandarmology import get_dynamic_universe, _conviction_score
 from core.cache import cached, cache, invalidate_cache
+from core.feature_flags import get_flag
+from signal_episodes import fetch_active_episodes
 
 router = APIRouter(prefix="/api/signal", tags=["AI Signals"])
 
@@ -342,25 +344,32 @@ def export_signal_outcomes_dataset(
 @router.get("/active")
 @cached(ttl_seconds=300, prefix="signal")
 def get_active_signals(limit: int = 50, db: Session = Depends(get_db)):
-    """Mengambil daftar sinyal aktif (status = OPEN) diurutkan berdasarkan skor kuantitatif tertinggi."""
-    q = text("""
-        SELECT 
-            s.id, s.ticker, s.signal_date, s.entry_price, s.tp_price, s.sl_price,
-            s.status, s.days_held, s.features_snapshot,
-            f.company_name, f.group_name,
-            COALESCE(a.composite_score, (s.features_snapshot->>'composite_score')::numeric, 0) as real_composite_score,
-            a.features_snapshot as daily_features
-        FROM signals s
-        LEFT JOIN (
-            SELECT DISTINCT ON (ticker) ticker, company_name, group_name
-            FROM analytics_foreign_flow
-        ) f ON s.ticker = f.ticker
-        LEFT JOIN analytics_daily_signals a ON (s.ticker = a.ticker AND s.signal_date = a.date)
-        WHERE s.status = 'OPEN'
-        ORDER BY s.signal_date DESC, real_composite_score DESC, s.ticker ASC
-        LIMIT :limit
-    """)
-    rows = db.execute(q, {"limit": limit}).fetchall()
+    """Mengambil episode sinyal aktif (satu baris per ticker) diurutkan berdasarkan skor tertinggi.
+
+    ``SIGNAL_EPISODE_VIEW`` default aktif dan hanya mengubah tampilan/read path.
+    Matikan via ``FLAG_SIGNAL_EPISODE_VIEW=0`` untuk kembali ke daftar OPEN lama.
+    """
+    if get_flag("SIGNAL_EPISODE_VIEW", True):
+        rows = fetch_active_episodes(db, limit)
+    else:
+        q = text("""
+            SELECT
+                s.id, s.ticker, s.signal_date, s.entry_price, s.tp_price, s.sl_price,
+                s.status, s.days_held, s.features_snapshot,
+                f.company_name, f.group_name,
+                COALESCE(a.composite_score, (s.features_snapshot->>'composite_score')::numeric, 0) as real_composite_score,
+                a.features_snapshot as daily_features
+            FROM signals s
+            LEFT JOIN (
+                SELECT DISTINCT ON (ticker) ticker, company_name, group_name
+                FROM analytics_foreign_flow
+            ) f ON s.ticker = f.ticker
+            LEFT JOIN analytics_daily_signals a ON (s.ticker = a.ticker AND s.signal_date = a.date)
+            WHERE s.status = 'OPEN'
+            ORDER BY s.signal_date DESC, real_composite_score DESC, s.ticker ASC
+            LIMIT :limit
+        """)
+        rows = db.execute(q, {"limit": limit}).fetchall()
     data = []
     for r in rows:
         feat = r.features_snapshot if isinstance(r.features_snapshot, dict) else json.loads(r.features_snapshot or "{}")
@@ -397,6 +406,12 @@ def get_active_signals(limit: int = 50, db: Session = Depends(get_db)):
             "risk_reward_ratio": rr,
             "status": r.status or "OPEN",
             "days_held": r.days_held if r.days_held is not None else 0,
+            "confirmation_count": int(getattr(r, "confirmation_count", 1) or 1),
+            "last_confirmed_date": (
+                str(r.latest_signal_date)
+                if getattr(r, "latest_signal_date", None)
+                else None
+            ),
             "composite_score": int(round(comp_score)),
             "wyckoff_phase": daily_feat.get("wyckoff_phase") or feat.get("wp", "-"),
             "wyckoff_name": daily_feat.get("wyckoff_name") or feat.get("wyckoff_name", ""),

@@ -28,6 +28,8 @@ interface ActiveSignal {
   risk_reward_ratio: number;
   status: string;
   days_held: number;
+  confirmation_count?: number;
+  last_confirmed_date?: string | null;
   composite_score: number;
   wyckoff_phase: string;
   wyckoff_name?: string;
@@ -217,6 +219,14 @@ export default function DailyAlgoSignalsTab() {
                           {item.vcp_grade && item.vcp_grade !== "NONE" && (
                             <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-purple-500/15 text-purple-700 dark:text-purple-400 border border-purple-500/30 font-bold">
                               VCP {item.vcp_grade}
+                            </span>
+                          )}
+                          {(item.confirmation_count ?? 1) > 1 && (
+                            <span
+                              className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-400 border border-amber-500/30 font-bold"
+                              title={`Sinyal pertama ${item.signal_date}; konfirmasi terakhir ${item.last_confirmed_date ?? item.signal_date}`}
+                            >
+                              {item.confirmation_count}× konfirmasi
                             </span>
                           )}
                         </div>
