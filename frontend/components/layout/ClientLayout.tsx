@@ -19,10 +19,12 @@ export default function ClientLayout({ children }: { children: React.ReactNode }
 
   const isHome = pathname === "/";
   const isSignal = pathname.includes("/signal") || pathname.includes("/backtest");
-  const isWhales = pathname.includes("/whales") || pathname.includes("/nyangkut");
-  const isDetail = !isHome && !isSignal && !pathname.includes("/foreign") && !pathname.includes("/konglo") && !isWhales && !pathname.includes("/admin");
   const isForeign = pathname.includes("/foreign");
-  const isKonglo = pathname.includes("/konglo");
+  const isOwnership = pathname.startsWith("/ownership");
+  const isGroup = pathname.startsWith("/group");
+  const isExplorer = pathname.startsWith("/explorer");
+  const isResearch = isOwnership || isGroup || isExplorer;
+  const isDetail = !isHome && !isSignal && !isForeign && !isResearch && !pathname.includes("/admin");
 
   const detailPath = `/${activeTicker || "BBCA"}`;
 
@@ -95,13 +97,17 @@ export default function ClientLayout({ children }: { children: React.ReactNode }
                 <Icon icon={isForeign ? "ph:globe-stand-fill" : "ph:globe-stand-duotone"} width="15" />
                 <span>Foreign</span>
               </Link>
-              <Link href="/konglo" className={desktopNavLinkClass(isKonglo)}>
-                <Icon icon={isKonglo ? "ph:buildings-fill" : "ph:buildings-duotone"} width="15" />
-                <span>Konglo</span>
+              <Link href="/ownership" className={desktopNavLinkClass(isOwnership)} title="Ownership">
+                <Icon icon={isOwnership ? "ph:chart-pie-slice-fill" : "ph:chart-pie-slice-duotone"} width="15" />
+                <span className="hidden lg:inline">Ownership</span>
               </Link>
-              <Link href="/whales" className={desktopNavLinkClass(isWhales)}>
-                <Icon icon={isWhales ? "ph:fish-simple-fill" : "ph:fish-simple-duotone"} width="15" />
-                <span>Whales & Ritel</span>
+              <Link href="/group" className={desktopNavLinkClass(isGroup)} title="Konglomerasi & Jejaring">
+                <Icon icon={isGroup ? "ph:share-network-fill" : "ph:share-network-duotone"} width="15" />
+                <span className="hidden lg:inline">Group</span>
+              </Link>
+              <Link href="/explorer" className={desktopNavLinkClass(isExplorer)} title="Explorer Kepemilikan">
+                <Icon icon={isExplorer ? "ph:funnel-fill" : "ph:funnel-duotone"} width="15" />
+                <span className="hidden lg:inline">Explorer</span>
               </Link>
             </nav>
           )}

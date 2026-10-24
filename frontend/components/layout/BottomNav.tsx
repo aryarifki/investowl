@@ -11,10 +11,12 @@ export default function BottomNav() {
 
   const isHome = pathname === "/";
   const isSignal = pathname.includes("/signal") || pathname.includes("/backtest");
-  const isWhales = pathname.includes("/whales") || pathname.includes("/nyangkut");
-  const isDashboard = !isHome && !isSignal && !pathname.includes("/foreign") && !pathname.includes("/konglo") && !isWhales && !pathname.includes("/admin");
   const isForeign = pathname.includes("/foreign");
-  const isKonglo = pathname.includes("/konglo");
+  const isResearch =
+    pathname.startsWith("/ownership") ||
+    pathname.startsWith("/group") ||
+    pathname.startsWith("/explorer");
+  const isDashboard = !isHome && !isSignal && !isForeign && !isResearch && !pathname.includes("/admin");
 
   const targetDashboardPath = `/${activeTicker || "BBCA"}`;
 
@@ -63,18 +65,11 @@ export default function BottomNav() {
           <span className="text-[10px] mt-0.5 font-medium tracking-tight">Foreign</span>
         </Link>
 
-        <Link href="/konglo" className={navItemClass(isKonglo)}>
-          <div className={iconWrapper(isKonglo)}>
-            <Icon icon={isKonglo ? "ph:buildings-fill" : "ph:buildings-duotone"} width="20" />
+        <Link href="/ownership" className={navItemClass(isResearch)}>
+          <div className={iconWrapper(isResearch)}>
+            <Icon icon={isResearch ? "ph:chart-pie-slice-fill" : "ph:chart-pie-slice-duotone"} width="20" />
           </div>
-          <span className="text-[10px] mt-0.5 font-medium tracking-tight">Konglo</span>
-        </Link>
-
-        <Link href="/whales" className={navItemClass(isWhales)}>
-          <div className={iconWrapper(isWhales)}>
-            <Icon icon={isWhales ? "ph:fish-simple-fill" : "ph:fish-simple-duotone"} width="20" />
-          </div>
-          <span className="text-[10px] mt-0.5 font-medium tracking-tight">Whales</span>
+          <span className="text-[10px] mt-0.5 font-medium tracking-tight">Ownership</span>
         </Link>
       </div>
     </nav>

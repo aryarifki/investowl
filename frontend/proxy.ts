@@ -18,11 +18,11 @@ export default withAuth(
     // 2. Proteksi rute VIP/Privat: Jika user belum disetujui admin, arahkan ke /pending
     const protectedRoutes = [
       "/signal",
-      "/konglo",
+      "/ownership",
       "/foreign",
       "/backtest",
-      "/nyangkut",
-      "/whales",
+      "/group",
+      "/explorer",
     ];
 
     if (protectedRoutes.some((route) => path === route || path.startsWith(`${route}/`))) {
@@ -49,11 +49,11 @@ export default withAuth(
         // Rute VIP yang wajib login (Guest otomatis diarahkan ke /login)
         const protectedRoutes = [
           "/signal",
-          "/konglo",
+          "/ownership",
           "/foreign",
           "/backtest",
-          "/nyangkut",
-          "/whales",
+          "/group",
+          "/explorer",
         ];
 
         if (protectedRoutes.some((route) => path === route || path.startsWith(`${route}/`))) {
@@ -75,11 +75,11 @@ export const config = {
   matcher: [
     "/admin/:path*",
     "/signal/:path*",
-    "/konglo/:path*",
+    "/ownership/:path*",
     "/foreign/:path*",
     "/backtest/:path*",
-    "/nyangkut/:path*",
-    "/whales/:path*",
+    "/group/:path*",
+    "/explorer/:path*",
     "/pending",
   ],
 };

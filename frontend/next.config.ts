@@ -33,6 +33,25 @@ const nextConfig: NextConfig = {
   compiler: {
     removeConsole: process.env.NODE_ENV === "production" ? { exclude: ["error"] } : false,
   },
+  async redirects() {
+    return [
+      {
+        source: "/nyangkut",
+        destination: "/ownership",
+        permanent: false,
+      },
+      {
+        source: "/konglo",
+        destination: "/group",
+        permanent: false,
+      },
+      {
+        source: "/whales",
+        destination: "/group",
+        permanent: false,
+      },
+    ];
+  },
   async rewrites() {
     const backendUrl = process.env.INTERNAL_BACKEND_URL || "http://127.0.0.1:8001";
     return [

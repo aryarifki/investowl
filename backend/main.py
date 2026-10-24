@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session
 from config import settings
 from database import get_db
 from models import BrokerFlow
-from routers import stocks, broker, auth, signal, system, foreign_flow, bandarmology, shareholders, nyangkut, forensic
+from routers import stocks, broker, auth, signal, system, foreign_flow, bandarmology, shareholders, nyangkut, forensic, ownership
 from idx_bandarmology.universe import refresh_master_tickers
 
 
@@ -99,7 +99,8 @@ async def rate_limit_middleware(request: Request, call_next):
         group = "auth"
     elif any(path.startswith(prefix) for prefix in [
         "/api/bandar", "/api/foreign-flow", "/api/broker-flow", 
-        "/api/signal", "/api/forensic", "/api/nyangkut", "/api/stocks"
+        "/api/signal", "/api/forensic", "/api/nyangkut", "/api/stocks",
+        "/api/v1/ownership"
     ]):
         limit = 80  # Max 80 req/menit untuk data browsing, mencegah scraping masif
         group = "data"
@@ -139,6 +140,7 @@ app.include_router(system.router)
 app.include_router(shareholders.router) 
 app.include_router(nyangkut.router)
 app.include_router(forensic.router)
+app.include_router(ownership.router)
 
 @app.get("/", tags=["Health"])
 def root():
