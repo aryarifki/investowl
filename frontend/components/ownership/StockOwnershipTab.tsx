@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useDeferredValue, useMemo, useState } from "react";
+import { useSearchParams } from "next/navigation";
 import useSWR from "swr";
 import { Icon } from "@iconify/react";
 
@@ -50,7 +51,10 @@ interface CompositionItem {
 }
 
 interface Composition {
-  basis: "monthly_ownership_metrics" | "company_shareholders_snapshot";
+  basis:
+    | "monthly_ownership_metrics"
+    | "company_shareholders_snapshot"
+    | "ct_baseline_pct_history";
   period_label: string;
   period_date: string | null;
   total_pct: number;
@@ -65,12 +69,50 @@ interface Holder {
   category: string;
 }
 
+interface CtHolder {
+  name: string;
+  lf: string | null;
+  sl_mei: number | null;
+  pct_mei: number | null;
+  sl_jun: number | null;
+  pct_jun: number | null;
+  status: string | null;
+}
+
+interface T5Transaction {
+  ticker?: string;
+  date: string | null;
+  broker: string | null;
+  name: string | null;
+  action: string | null;
+  change_lot: number | null;
+  value_m: number | null;
+  lot_after: number | null;
+  pct_juli: number | null;
+}
+
+interface T5Summary {
+  count: number;
+  buy_count: number;
+  sell_count: number;
+  buy_value_m: number;
+  sell_value_m: number;
+  net_value_m: number;
+}
+
+interface SidPoint {
+  period: string;
+  sid: number;
+  change: number | null;
+  change_pct: number | null;
+}
+
 interface MonthlyPoint {
   period_label: string;
-  period_date: string;
-  total_sid: number;
-  sid_change_mom: number;
-  sid_change_pct: number;
+  period_date: string | null;
+  total_sid: number | null;
+  sid_change_mom: number | null;
+  sid_change_pct: number | null;
   foreign_named_pct: number;
   foreign_hidden_pct: number;
   retail_pct: number;
@@ -84,10 +126,18 @@ interface StockOwnership {
   price: PriceSnapshot | null;
   profile: {
     market_cap: number | null;
+    market_cap_b?: number | null;
     shares_outstanding: number | null;
     free_float_pct: number | null;
+    ct_free_float_pct?: number | null;
     total_sid: number | null;
+    smtracker_total_sid?: number | null;
     avg_retail_shares: number | null;
+    conglomerate?: string | null;
+    badge?: string | null;
+    scripless_lot?: number | null;
+    pct_scrip?: number | null;
+    source?: string;
   };
   summary: {
     holder_count: number;
@@ -102,11 +152,19 @@ interface StockOwnership {
   };
   composition: Composition;
   history: MonthlyPoint[];
+  ct_composition?: Composition | null;
+  ct_history?: MonthlyPoint[] | null;
   holders: Holder[];
+  ct_holders?: CtHolder[] | null;
+  ct_sid_history?: SidPoint[] | null;
+  transactions?: T5Transaction[] | null;
+  t5_summary?: T5Summary | null;
   data_quality: {
     monthly_composition: boolean;
     periodized_holdings: boolean;
     t5_transactions: boolean;
+    sid_history?: boolean;
+    ct_baseline?: boolean;
     market_cap: boolean;
     notes: string[];
   };
@@ -114,6 +172,7 @@ interface StockOwnership {
     price: string | null;
     monthly: string | null;
     shareholders: string;
+    ct_baseline?: string | null;
   };
 }
 
@@ -135,7 +194,9 @@ const fetcher = async (url: string) => {
 const QUICK_TICKERS = ["BBCA", "BBRI", "BMRI", "GOTO", "ASII", "BRPT"];
 
 export default function StockOwnershipTab() {
-  const [ticker, setTicker] = useState("BBCA");
+  const searchParams = useSearchParams();
+  const tickerParam = searchParams.get("ticker")?.trim().toUpperCase() ?? "";
+  const [ticker, setTicker] = useState(tickerParam || "BBCA");
   const [query, setQuery] = useState("");
   const deferredQuery = useDeferredValue(query.trim());
 
@@ -151,13 +212,18 @@ export default function StockOwnershipTab() {
     fetcher
   );
 
+  const displayComposition = data?.ct_composition ?? data?.composition ?? null;
   const sortedComposition = useMemo(() => {
-    if (!data) return [];
-    return [...data.composition.items].sort((a, b) => b.pct - a.pct);
-  }, [data]);
+    if (!displayComposition) return [];
+    return [...displayComposition.items].sort((a, b) => b.pct - a.pct);
+  }, [displayComposition]);
 
   const largest = sortedComposition[0];
-  const history = data?.history ?? [];
+  const history = data?.ct_history?.length ? data.ct_history : data?.history ?? [];
+  const displayHolders = data?.ct_holders?.length ? data.ct_holders : null;
+  const transactions = data?.transactions ?? [];
+  const freeFloat = data?.profile.ct_free_float_pct ?? data?.profile.free_float_pct;
+  const isCtBaseline = Boolean(data?.data_quality.ct_baseline);
 
   const selectTicker = (value: string) => {
     setTicker(value.toUpperCase());
@@ -178,20 +244,31 @@ export default function StockOwnershipTab() {
           <div className="min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
               <Badge tone="primary">{ticker}</Badge>
-              <Badge tone={data?.data_quality.monthly_composition ? "up" : "warning"}>
-                {data?.data_quality.monthly_composition ? "KSEI bulanan" : "Snapshot pemegang saham"}
+              <Badge tone={isCtBaseline ? "primary" : data?.data_quality.monthly_composition ? "up" : "warning"}>
+                {isCtBaseline
+                  ? "Baseline CT"
+                  : data?.data_quality.monthly_composition
+                    ? "KSEI bulanan"
+                    : "Snapshot pemegang saham"}
               </Badge>
               <span className="text-[10px] font-mono text-[var(--md-sys-color-on-surface-variant)]">
-                {data?.as_of.monthly
-                  ? `KSEI ${fmtDate(data.as_of.monthly)}`
-                  : "Snapshot saat ini"}
+                {isCtBaseline
+                  ? `CT ${data?.as_of.ct_baseline ?? "baseline"}`
+                  : data?.as_of.monthly
+                    ? `KSEI ${fmtDate(data.as_of.monthly)}`
+                    : "Snapshot saat ini"}
               </span>
             </div>
             <h2 className="text-lg sm:text-2xl font-extrabold tracking-tight mt-2 truncate">
               {data?.name ?? "Memuat emiten..."}
             </h2>
             <p className="text-[11px] text-[var(--md-sys-color-on-surface-variant)] mt-0.5">
-              {data?.sector ?? "—"} · {data?.summary.holder_count ?? 0} baris pemegang saham tercatat
+              {data?.sector ?? "—"} ·{" "}
+              {displayHolders
+                ? `${displayHolders.length} baris pemegang >1% (CT)`
+                : `${data?.summary.holder_count ?? 0} baris pemegang saham tercatat`}
+              {data?.profile.conglomerate ? ` · ${data.profile.conglomerate}` : ""}
+              {data?.profile.badge ? ` · ${data.profile.badge}` : ""}
             </p>
           </div>
 
@@ -285,16 +362,22 @@ export default function StockOwnershipTab() {
               label="Total SID"
               value={data.profile.total_sid !== null ? fmtNumber(data.profile.total_sid) : "—"}
               sub={
-                data.data_quality.monthly_composition
-                  ? "Snapshot KSEI bulanan"
-                  : "Belum tersedia untuk emiten ini"
+                isCtBaseline
+                  ? `Baseline CT · ${data.as_of.ct_baseline ?? "Sep 2026"}`
+                  : data.data_quality.monthly_composition
+                    ? "Snapshot KSEI bulanan"
+                    : "Belum tersedia untuk emiten ini"
               }
               icon="ph:users-three-duotone"
             />
             <StatCard
               label="Free float est."
-              value={fmtPct(data.profile.free_float_pct)}
-              sub="Estimasi dari pemegang saham pengendali & treasury"
+              value={fmtPct(freeFloat)}
+              sub={
+                data.profile.ct_free_float_pct != null
+                  ? `CT ${fmtPct(data.profile.ct_free_float_pct)} · estimasi pemegang saham`
+                  : "Estimasi dari pemegang saham pengendali & treasury"
+              }
               icon="ph:arrows-out-line-horizontal-duotone"
               tone="primary"
             />
@@ -305,10 +388,22 @@ export default function StockOwnershipTab() {
               <SectionTitle
                 icon="ph:chart-donut-duotone"
                 title="Komposisi kepemilikan"
-                subtitle={data.composition.period_label}
+                subtitle={displayComposition?.period_label ?? "Belum tersedia"}
                 action={
-                  <Badge tone={data.composition.basis === "monthly_ownership_metrics" ? "primary" : "warning"}>
-                    {data.composition.basis === "monthly_ownership_metrics" ? "KSEI" : "Snapshot"}
+                  <Badge
+                    tone={
+                      displayComposition?.basis === "ct_baseline_pct_history"
+                        ? "primary"
+                        : displayComposition?.basis === "monthly_ownership_metrics"
+                          ? "primary"
+                          : "warning"
+                    }
+                  >
+                    {displayComposition?.basis === "ct_baseline_pct_history"
+                      ? "Baseline CT"
+                      : displayComposition?.basis === "monthly_ownership_metrics"
+                        ? "KSEI"
+                        : "Snapshot"}
                   </Badge>
                 }
               />
@@ -328,7 +423,7 @@ export default function StockOwnershipTab() {
                 )}
               </div>
               <p className="mt-3 text-[10px] leading-relaxed text-[var(--md-sys-color-on-surface-variant)]">
-                {data.composition.note}
+                {displayComposition?.note ?? "Komposisi kepemilikan belum tersedia."}
               </p>
             </Card>
 
@@ -338,8 +433,8 @@ export default function StockOwnershipTab() {
                 title="Tren kepemilikan bulanan"
                 subtitle={
                   history.length > 0
-                    ? `${history.length} snapshot tersedia`
-                    : "Snapshot KSEI bulanan belum tersedia"
+                    ? `${history.length} snapshot ${data.ct_history?.length ? "baseline CT" : "KSEI"} tersedia`
+                    : "Snapshot bulanan belum tersedia"
                 }
               />
               {history.length > 0 ? (
@@ -368,6 +463,17 @@ export default function StockOwnershipTab() {
                     points={history.map((item) => item.local_non_retail_pct)}
                     color="#8C6A00"
                   />
+                  {history.some((item) => item.total_sid != null) ? (
+                    <TrendMini
+                      label="SID"
+                      value={history[history.length - 1].total_sid ?? 0}
+                      points={history
+                        .map((item) => item.total_sid)
+                        .filter((value): value is number => value != null)}
+                      color="#8C5000"
+                      format={(value) => fmtNumber(value)}
+                    />
+                  ) : null}
                 </div>
               ) : (
                 <div className="mt-4">
@@ -385,67 +491,192 @@ export default function StockOwnershipTab() {
             <div className="p-4 sm:p-5 border-b border-[var(--md-sys-color-outline-variant)]/60">
               <SectionTitle
                 icon="ph:list-numbers-duotone"
-                title="Pemegang saham tercatat"
-                subtitle="Snapshot saat ini · delta kepemilikan per investor belum tersedia"
-                action={<Badge>{data.holders.length} baris</Badge>}
+                title={displayHolders ? "Pemegang saham >1% (Baseline CT)" : "Pemegang saham tercatat"}
+                subtitle={
+                  displayHolders
+                    ? "Perbandingan posisi Mei vs Jun · status perubahan kepemilikan"
+                    : "Snapshot saat ini · delta kepemilikan per investor belum tersedia"
+                }
+                action={<Badge>{displayHolders?.length ?? data.holders.length} baris</Badge>}
               />
             </div>
             <div className="overflow-x-auto">
-              <table className="w-full text-left text-[11px]">
-                <thead className="bg-[var(--md-sys-color-surface-container-high)]/70 text-[9px] font-mono uppercase tracking-wider text-[var(--md-sys-color-on-surface-variant)]">
-                  <tr>
-                    <th className="px-4 py-2.5 font-bold">#</th>
-                    <th className="px-4 py-2.5 font-bold">Nama</th>
-                    <th className="px-4 py-2.5 font-bold">Kategori</th>
-                    <th className="px-4 py-2.5 font-bold text-right">Porsi</th>
-                    <th className="px-4 py-2.5 font-bold">Status</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[var(--md-sys-color-outline-variant)]/40">
-                  {data.holders.map((holder, index) => (
-                    <tr key={`${holder.name}-${index}`} className="hover:bg-[var(--md-sys-color-surface-container-high)]/40">
-                      <td className="px-4 py-2.5 font-mono text-[var(--md-sys-color-on-surface-variant)]">
-                        {index + 1}
-                      </td>
-                      <td className="px-4 py-2.5 font-medium text-[var(--md-sys-color-on-surface)] max-w-[360px]">
-                        <span className="line-clamp-2">{holder.name}</span>
-                      </td>
-                      <td className="px-4 py-2.5">
-                        <Badge tone={holder.category === "controlling" ? "warning" : "neutral"}>
-                          {categoryLabel(holder.category)}
-                        </Badge>
-                      </td>
-                      <td className="px-4 py-2.5 text-right font-mono font-bold text-[var(--md-sys-color-on-surface)]">
-                        {fmtPct(holder.pct, 3)}
-                      </td>
-                      <td className="px-4 py-2.5">
-                        {holder.is_controlling ? (
-                          <Badge tone="primary">Pengendali</Badge>
-                        ) : (
-                          <span className="text-[10px] text-[var(--md-sys-color-on-surface-variant)]">—</span>
-                        )}
-                      </td>
+              {displayHolders ? (
+                <table className="w-full min-w-[820px] text-left text-[11px]">
+                  <thead className="bg-[var(--md-sys-color-surface-container-high)]/70 text-[9px] font-mono uppercase tracking-wider text-[var(--md-sys-color-on-surface-variant)]">
+                    <tr>
+                      <th className="px-4 py-2.5 font-bold">#</th>
+                      <th className="px-4 py-2.5 font-bold">Nama</th>
+                      <th className="px-4 py-2.5 font-bold">Tipe</th>
+                      <th className="px-4 py-2.5 font-bold text-right">Mei (lot)</th>
+                      <th className="px-4 py-2.5 font-bold text-right">Mei %</th>
+                      <th className="px-4 py-2.5 font-bold text-right">Jun (lot)</th>
+                      <th className="px-4 py-2.5 font-bold text-right">Jun %</th>
+                      <th className="px-4 py-2.5 font-bold">Status</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--md-sys-color-outline-variant)]/40">
+                    {displayHolders.map((holder, index) => (
+                      <tr
+                        key={`${holder.name}-${index}`}
+                        className="hover:bg-[var(--md-sys-color-surface-container-high)]/40"
+                      >
+                        <td className="px-4 py-2.5 font-mono text-[var(--md-sys-color-on-surface-variant)]">
+                          {index + 1}
+                        </td>
+                        <td className="px-4 py-2.5 font-medium text-[var(--md-sys-color-on-surface)] max-w-[320px]">
+                          <span className="line-clamp-2">{holder.name}</span>
+                        </td>
+                        <td className="px-4 py-2.5">
+                          <Badge tone="neutral">{holder.lf ?? "—"}</Badge>
+                        </td>
+                        <td className="px-4 py-2.5 text-right font-mono whitespace-nowrap">
+                          {fmtLot(holder.sl_mei)}
+                        </td>
+                        <td className="px-4 py-2.5 text-right font-mono font-bold whitespace-nowrap">
+                          {fmtPct(holder.pct_mei)}
+                        </td>
+                        <td className="px-4 py-2.5 text-right font-mono whitespace-nowrap">
+                          {fmtLot(holder.sl_jun)}
+                        </td>
+                        <td className="px-4 py-2.5 text-right font-mono font-bold whitespace-nowrap">
+                          {fmtPct(holder.pct_jun)}
+                        </td>
+                        <td className="px-4 py-2.5">
+                          <HolderStatus status={holder.status} />
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              ) : (
+                <table className="w-full text-left text-[11px]">
+                  <thead className="bg-[var(--md-sys-color-surface-container-high)]/70 text-[9px] font-mono uppercase tracking-wider text-[var(--md-sys-color-on-surface-variant)]">
+                    <tr>
+                      <th className="px-4 py-2.5 font-bold">#</th>
+                      <th className="px-4 py-2.5 font-bold">Nama</th>
+                      <th className="px-4 py-2.5 font-bold">Kategori</th>
+                      <th className="px-4 py-2.5 font-bold text-right">Porsi</th>
+                      <th className="px-4 py-2.5 font-bold">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--md-sys-color-outline-variant)]/40">
+                    {data.holders.map((holder, index) => (
+                      <tr key={`${holder.name}-${index}`} className="hover:bg-[var(--md-sys-color-surface-container-high)]/40">
+                        <td className="px-4 py-2.5 font-mono text-[var(--md-sys-color-on-surface-variant)]">
+                          {index + 1}
+                        </td>
+                        <td className="px-4 py-2.5 font-medium text-[var(--md-sys-color-on-surface)] max-w-[360px]">
+                          <span className="line-clamp-2">{holder.name}</span>
+                        </td>
+                        <td className="px-4 py-2.5">
+                          <Badge tone={holder.category === "controlling" ? "warning" : "neutral"}>
+                            {categoryLabel(holder.category)}
+                          </Badge>
+                        </td>
+                        <td className="px-4 py-2.5 text-right font-mono font-bold text-[var(--md-sys-color-on-surface)]">
+                          {fmtPct(holder.pct, 3)}
+                        </td>
+                        <td className="px-4 py-2.5">
+                          {holder.is_controlling ? (
+                            <Badge tone="primary">Pengendali</Badge>
+                          ) : (
+                            <span className="text-[10px] text-[var(--md-sys-color-on-surface-variant)]">—</span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
             </div>
           </Card>
 
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <div className="space-y-4">
             <Card className="p-4 sm:p-5">
               <SectionTitle
                 icon="ph:arrows-left-right-duotone"
                 title="Transaksi T5"
-                subtitle="Transaksi besar per emiten"
+                subtitle={
+                  data.t5_summary
+                    ? `${data.t5_summary.count} transaksi · ${data.t5_summary.buy_count} beli / ${data.t5_summary.sell_count} jual`
+                    : "Transaksi besar per emiten"
+                }
+                action={
+                  data.t5_summary && data.t5_summary.count > 0 ? (
+                    <Badge tone={data.t5_summary.net_value_m >= 0 ? "up" : "down"}>
+                      Net {data.t5_summary.net_value_m >= 0 ? "+" : ""}
+                      {fmtNumber(data.t5_summary.net_value_m, 2)} M
+                    </Badge>
+                  ) : null
+                }
               />
-              <div className="mt-4">
-                <EmptyState
-                  icon="ph:receipt-duotone"
-                  title="Transaksi T5 belum tersedia"
-                  description="Read layer InvestOwl belum memiliki tabel transaksi T5. Halaman ini tidak menampilkan data sintetis atau data pihak ketiga."
-                />
-              </div>
+              {transactions.length > 0 ? (
+                <div className="mt-4 max-h-[460px] overflow-auto rounded-xl border border-[var(--md-sys-color-outline-variant)]/50">
+                  <table className="w-full min-w-[900px] text-left text-[11px]">
+                    <thead className="sticky top-0 z-10 bg-[var(--md-sys-color-surface-container-high)] text-[9px] font-mono uppercase tracking-wider text-[var(--md-sys-color-on-surface-variant)]">
+                      <tr>
+                        <th className="px-3 py-2.5 font-bold">Tanggal</th>
+                        <th className="px-3 py-2.5 font-bold">Pemegang Saham</th>
+                        <th className="px-3 py-2.5 font-bold">Broker</th>
+                        <th className="px-3 py-2.5 font-bold">Aksi</th>
+                        <th className="px-3 py-2.5 font-bold text-right">Lot</th>
+                        <th className="px-3 py-2.5 font-bold text-right">Value (M)</th>
+                        <th className="px-3 py-2.5 font-bold text-right">Lot Setelah</th>
+                        <th className="px-3 py-2.5 font-bold text-right">% Kepemilikan</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[var(--md-sys-color-outline-variant)]/40">
+                      {transactions.map((tx, index) => {
+                        const action = (tx.action ?? "").toUpperCase();
+                        const lot = tx.change_lot ?? 0;
+                        return (
+                          <tr
+                            key={`${tx.date}-${tx.broker}-${tx.name}-${index}`}
+                            className="hover:bg-[var(--md-sys-color-surface-container-high)]/40"
+                          >
+                            <td className="px-3 py-2.5 font-mono whitespace-nowrap">{tx.date ?? "—"}</td>
+                            <td className="px-3 py-2.5 max-w-[260px]">
+                              <span className="line-clamp-2">{tx.name ?? "—"}</span>
+                            </td>
+                            <td className="px-3 py-2.5 font-mono">{tx.broker ?? "—"}</td>
+                            <td className="px-3 py-2.5">
+                              <Badge tone={action === "BUY" ? "up" : action === "SELL" ? "down" : "neutral"}>
+                                {action || "—"}
+                              </Badge>
+                            </td>
+                            <td
+                              className={`px-3 py-2.5 text-right font-mono font-bold whitespace-nowrap ${
+                                lot > 0 ? "text-emerald-500" : lot < 0 ? "text-rose-500" : ""
+                              }`}
+                            >
+                              {lot > 0 ? "+" : lot < 0 ? "-" : ""}
+                              {fmtLot(Math.abs(lot))}
+                            </td>
+                            <td className="px-3 py-2.5 text-right font-mono whitespace-nowrap">
+                              {tx.value_m != null ? `${fmtNumber(tx.value_m, 2)} M` : "—"}
+                            </td>
+                            <td className="px-3 py-2.5 text-right font-mono whitespace-nowrap">
+                              {fmtLot(tx.lot_after)}
+                            </td>
+                            <td className="px-3 py-2.5 text-right font-mono whitespace-nowrap">
+                              {fmtPct(tx.pct_juli)}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                <div className="mt-4">
+                  <EmptyState
+                    icon="ph:receipt-duotone"
+                    title="Belum ada transaksi T5 untuk emiten ini"
+                    description="Baseline CT tidak memuat transaksi T5 untuk emiten ini. Tidak ada data sintetis yang ditampilkan."
+                  />
+                </div>
+              )}
             </Card>
 
             <Card className="p-4 sm:p-5">
@@ -455,18 +686,20 @@ export default function StockOwnershipTab() {
                 subtitle="Yang tersedia dan yang belum tersedia"
               />
               <div className="mt-4 space-y-2.5">
-                <DataNote tone={data.data_quality.monthly_composition ? "info" : "warning"}>
+                <DataNote tone={isCtBaseline ? "info" : data.data_quality.monthly_composition ? "info" : "warning"}>
                   <ul className="list-disc pl-4 space-y-1">
                     {data.data_quality.notes.map((note) => (
                       <li key={note}>{note}</li>
                     ))}
                   </ul>
                 </DataNote>
-                <div className="grid grid-cols-2 gap-2 text-[10px] font-mono">
-                  <QualityRow label="Snapshot pemegang saham" ok={data.holders.length > 0} />
-                  <QualityRow label="Komposisi KSEI" ok={data.data_quality.monthly_composition} />
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-[10px] font-mono">
+                  <QualityRow label="Snapshot pemegang saham" ok={(displayHolders?.length ?? data.holders.length) > 0} />
+                  <QualityRow label="Komposisi bulanan" ok={data.data_quality.monthly_composition || Boolean(data.ct_composition)} />
                   <QualityRow label="Periodized holdings" ok={data.data_quality.periodized_holdings} />
                   <QualityRow label="Transaksi T5" ok={data.data_quality.t5_transactions} />
+                  <QualityRow label="Riwayat SID" ok={Boolean(data.data_quality.sid_history)} />
+                  <QualityRow label="Baseline CT" ok={isCtBaseline} />
                   <QualityRow label="Market cap" ok={data.data_quality.market_cap} />
                   <QualityRow label="G/L portofolio" ok={false} />
                 </div>
@@ -484,11 +717,13 @@ function TrendMini({
   value,
   points,
   color,
+  format,
 }: {
   label: string;
   value: number;
   points: number[];
   color: string;
+  format?: (value: number) => string;
 }) {
   return (
     <div className="rounded-xl border border-[var(--md-sys-color-outline-variant)]/50 bg-[var(--md-sys-color-surface-container-high)]/45 p-3">
@@ -497,7 +732,7 @@ function TrendMini({
           {label}
         </span>
         <span className="text-[11px] font-mono font-bold" style={{ color }}>
-          {fmtPct(value)}
+          {(format ?? fmtPct)(value)}
         </span>
       </div>
       <div className="mt-2">
@@ -505,6 +740,23 @@ function TrendMini({
       </div>
     </div>
   );
+}
+
+function fmtLot(value: number | null | undefined): string {
+  if (value == null || Number.isNaN(value)) return "—";
+  const abs = Math.abs(value);
+  const sign = value < 0 ? "-" : "";
+  if (abs >= 1_000_000) return `${sign}${(abs / 1_000_000).toFixed(1)} jt`;
+  if (abs >= 1_000) return `${sign}${(abs / 1_000).toFixed(0)}k`;
+  return `${sign}${fmtNumber(abs)}`;
+}
+
+function HolderStatus({ status }: { status: string | null }) {
+  const normalized = (status ?? "").toLowerCase();
+  if (normalized === "new") return <Badge tone="up">Baru</Badge>;
+  if (normalized === "out") return <Badge tone="down">Keluar</Badge>;
+  if (normalized === "both") return <Badge tone="neutral">Tetap</Badge>;
+  return <span className="text-[10px] text-[var(--md-sys-color-on-surface-variant)]">—</span>;
 }
 
 function QualityRow({ label, ok }: { label: string; ok: boolean }) {

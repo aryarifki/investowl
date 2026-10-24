@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useDeferredValue, useMemo, useState } from "react";
+import { useSearchParams } from "next/navigation";
 import useSWR from "swr";
 import { Icon } from "@iconify/react";
 
@@ -96,8 +97,10 @@ const fetcher = async (url: string) => {
 };
 
 export default function InvestorOwnershipTab() {
+  const searchParams = useSearchParams();
+  const nameParam = searchParams.get("name")?.trim() ?? "";
   const [query, setQuery] = useState("");
-  const [selectedName, setSelectedName] = useState<string | null>(null);
+  const [selectedName, setSelectedName] = useState<string | null>(nameParam || null);
   const deferredQuery = useDeferredValue(query.trim());
 
   const { data: search, isLoading: searchLoading } = useSWR<InvestorSearchResponse>(

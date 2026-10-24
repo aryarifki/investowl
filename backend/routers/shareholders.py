@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 
 from database import get_db
 from core.cache import cached
+from services import ct_baseline as ct
 
 router = APIRouter(prefix="/api/bandar/shareholders", tags=["Shareholders & Ownership"])
 
@@ -304,7 +305,9 @@ def get_ownership_network_graph(
 
     target_ticker = ticker.upper().strip() if ticker else None
     group_key = (group or "barito").lower().strip()
-    group_data = CONGLOMERATE_GROUPS.get(group_key, CONGLOMERATE_GROUPS["barito"])
+    group_data = ct.get_group(db, group_key) or CONGLOMERATE_GROUPS.get(
+        group_key, CONGLOMERATE_GROUPS["barito"]
+    )
 
     if target_ticker:
         q_direct = text("""
@@ -422,9 +425,11 @@ def get_ownership_network_graph(
             "label": f"{pct:.1f}%",
         })
 
+    ct_group_map = ct.groups(db)
+    source_groups = ct_group_map or CONGLOMERATE_GROUPS
     avail_groups = [
         {"id": g["id"], "name": g["name"], "ticker_count": len(g["known_tickers"])}
-        for g in CONGLOMERATE_GROUPS.values()
+        for g in source_groups.values()
     ]
 
     return {

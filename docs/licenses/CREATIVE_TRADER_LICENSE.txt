@@ -1,0 +1,86 @@
+PERJANJIAN LISENSI PENGALIHAN HAK
+APLIKASI "CREATIVE-TRADER"
+
+Dokumen ini merupakan Perjanjian Lisensi resmi yang dibuat oleh:
+
+    Nama    : Argha Jonatan Karo Karo
+    (selanjutnya disebut sebagai "Pemberi Lisensi")
+
+Perjanjian ini mengatur pemberian lisensi penuh dan tanpa batas kepada
+pihak penerima lisensi (selanjutnya disebut sebagai "Penerima Lisensi")
+atas aplikasi yang dikembangkan oleh Pemberi Lisensi.
+
+==================================================
+BAB I — OBJEK LISENSI
+==================================================
+
+1. Dengan dokumen ini, Pemberi Lisensi menyerahkan dan memberikan lisensi
+   penuh serta tanpa batas kepada Penerima Lisensi atas seluruh aset
+   Aplikasi "Creative-Trader" ("Aplikasi"), yang meliputi namun tidak
+   terbatas pada:
+
+   a. Seluruh kode sumber (source code) Aplikasi, baik yang sudah ada
+      maupun yang akan dikembangkan;
+   b. Seluruh fitur dan fungsionalitas yang terdapat dalam Aplikasi;
+   c. Seluruh data yang terkait dengan Aplikasi, termasuk basis data,
+      konfigurasi, dokumentasi, dan aset pendukung lainnya;
+   d. Seluruh hak untuk menggunakan, memodifikasi, menggandakan,
+      mendistribusikan, menerbitkan, dan mengembangkan Aplikasi untuk
+      tujuan apa pun.
+
+==================================================
+BAB II — RUANG LINGKUP LISENSI
+==================================================
+
+2. Lisensi ini bersifat:
+   a. PENUH (Full) — mencakup seluruh aset Aplikasi tanpa pengecualian;
+   b. TANPA BATAS WAKTU (Perpetual) — berlaku selama tidak dicabut secara
+      tertulis oleh kedua belah pihak;
+   c. TANPA BATAS WILAYAH — berlaku di seluruh dunia;
+   d. DAPAT DIALIHKAN (Transferable) — Penerima Lisensi berhak mengalihkan
+      lisensi ini kepada pihak lain.
+
+3. Penerima Lisensi berhak menggunakan Aplikasi, baik untuk kepentingan
+   pribadi maupun komersial, tanpa kewajiban memberikan royalti,
+   pembayaran, atau kompensasi apa pun kepada Pemberi Lisensi.
+
+==================================================
+BAB III — TUJUAN DAN TANGGUNG JAWAB
+==================================================
+
+4. Lisensi ini diberikan dengan tujuan agar Penerima Lisensi dapat:
+   a. Mengembangkan Aplikasi agar lebih baik, terutama dalam aspek
+      keamanan (security) dan performa;
+   b. Melanjutkan, memperbaiki, memperbarui, dan mengembangkan Aplikasi
+      secara bebas sesuai kebutuhan.
+
+5. Pemberi Lisensi menyadari bahwa Aplikasi saat ini masih memerlukan
+   banyak penyempurnaan, baik dari segi keamanan maupun performa, dan
+   dengan ini memberikan kepercayaan penuh kepada Penerima Lisensi untuk
+   mengembangkannya.
+
+==================================================
+BAB IV — PERNYATAAN DAN JAMINAN
+==================================================
+
+6. Pemberi Lisensi menyatakan bahwa dirinya adalah pemilik sah seluruh
+   hak atas Aplikasi dan berwenang untuk memberikan lisensi ini.
+
+7. Pemberi Lisensi tidak akan menuntut, mengklaim, atau meminta kembali
+   hak atas Aplikasi yang telah dilisensikan dalam dokumen ini.
+
+==================================================
+BAB V — PENUTUP
+==================================================
+
+8. Dokumen ini mulai berlaku sejak tanggal ditandatangani dan dibuat
+   dalam rangkap yang sah secara hukum.
+
+Ditetapkan pada tanggal : [tanggal]
+Tempat                  : [kota]
+
+
+Pemberi Lisensi                       Penerima Lisensi
+
+
+( Argha Jonatan Karo Karo )           ( Arya Rifky)

@@ -20,6 +20,7 @@ from sqlalchemy.orm import Session
 from core.cache import cached
 from database import get_db
 from routers.shareholders import CONGLOMERATE_GROUPS
+from services import ct_baseline as ct
 
 router = APIRouter(prefix="/api/v1/ownership", tags=["Ownership & Research"])
 
@@ -42,6 +43,13 @@ SNAPSHOT_COLORS = {
     "treasury": "#9F8D83",
     "management": "#2A5BA0",
     "other": "#6B7280",
+}
+
+CT_COMPOSITION_COLORS = {
+    "foreign_named": "#3A7BD5",
+    "foreign_hidden": "#2A5BA0",
+    "retail": "#1DB87A",
+    "local_non_retail": "#2A2E3D",
 }
 
 PUBLIC_FILTER = "(name ILIKE 'Masyarakat%' OR name ILIKE 'Publik%')"
@@ -426,7 +434,16 @@ def _snapshot_composition(summary: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _data_quality(has_holders: bool, has_monthly: bool) -> dict[str, Any]:
+def _data_quality(
+    has_holders: bool,
+    has_monthly: bool,
+    has_market_cap: bool = False,
+    *,
+    has_periodized: bool = False,
+    has_t5: bool = False,
+    has_sid: bool = False,
+    has_ct_baseline: bool = False,
+) -> dict[str, Any]:
     notes: list[str] = []
     if not has_monthly:
         notes.append(
@@ -434,21 +451,168 @@ def _data_quality(has_holders: bool, has_monthly: bool) -> dict[str, Any]:
         )
     if not has_holders:
         notes.append("Tabel pemegang saham belum memiliki baris untuk emiten ini.")
-    notes.extend([
-        "Riwayat kepemilikan per investor (periodized holdings) belum tersedia.",
-        "Transaksi T5 dan G/L portofolio belum tersedia.",
-        "Market cap dan jumlah saham beredar belum tersedia di read layer ini.",
-    ])
+    if not has_periodized:
+        notes.append(
+            "Riwayat kepemilikan per investor (periodized holdings) belum tersedia."
+        )
+    if not has_t5:
+        notes.append("Transaksi T5 belum tersedia untuk emiten ini.")
+    if not has_sid:
+        notes.append("Riwayat SID bulanan belum tersedia untuk emiten ini.")
+    notes.append(
+        "Market cap dihitung dari harga terakhir x listed shares IDX."
+        if has_market_cap
+        else "Market cap dan jumlah saham beredar belum tersedia untuk emiten ini."
+    )
+    if has_ct_baseline:
+        notes.append(
+            "Baseline CT bersifat quarantined: dipakai untuk parity ownership, "
+            "tidak dipakai di jalur sinyal."
+        )
     return {
         "ownership_snapshot": has_holders,
         "monthly_composition": has_monthly,
-        "periodized_holdings": False,
-        "t5_transactions": False,
-        "market_cap": False,
-        "shares_outstanding": False,
+        "periodized_holdings": has_periodized,
+        "t5_transactions": has_t5,
+        "sid_history": has_sid,
+        "market_cap": has_market_cap,
+        "shares_outstanding": has_market_cap,
         "gl": False,
+        "ct_baseline": has_ct_baseline,
         "notes": notes,
     }
+
+
+def _company_shares(db: Session, ticker: str) -> dict[str, Any] | None:
+    row = db.execute(
+        text(
+            """
+            SELECT as_of, listed_shares, tradeable_shares
+            FROM company_shares
+            WHERE ticker = :ticker
+            ORDER BY as_of DESC NULLS LAST
+            LIMIT 1
+            """
+        ),
+        {"ticker": ticker},
+    ).fetchone()
+    if not row:
+        return None
+    return {
+        "as_of": row[0].isoformat() if row[0] else None,
+        "listed_shares": _f(row[1]),
+        "tradeable_shares": _f(row[2]),
+    }
+
+
+def _company_shares_map(db: Session, tickers: Iterable[str]) -> dict[str, float]:
+    tickers = sorted({str(t).upper().strip() for t in tickers if t})
+    if not tickers:
+        return {}
+    rows = db.execute(
+        text(
+            """
+            SELECT DISTINCT ON (ticker) ticker, listed_shares
+            FROM company_shares
+            WHERE ticker = ANY(:tickers)
+            ORDER BY ticker, as_of DESC NULLS LAST
+            """
+        ),
+        {"tickers": tickers},
+    ).fetchall()
+    return {
+        str(row[0]): _f(row[1])
+        for row in rows
+        if row[1] is not None
+    }
+
+
+def _ct_composition(
+    points: list[dict[str, Any]], label: str | None
+) -> dict[str, Any] | None:
+    if not points:
+        return None
+    latest = points[-1]
+    foreign_total = _f(latest.get("pct_asing"))
+    foreign_hidden = _f(latest.get("pct_asing_lt1"))
+    foreign_named = max(0.0, foreign_total - foreign_hidden)
+    retail = _f(latest.get("pct_ritel"))
+    local_non_retail = max(0.0, 100.0 - foreign_total - retail)
+    items = [
+        {
+            "key": "foreign_named",
+            "label": "Foreign Named",
+            "pct": round(foreign_named, 4),
+            "color": CT_COMPOSITION_COLORS["foreign_named"],
+            "description": "Foreign investor yang tercatat >=1%.",
+        },
+        {
+            "key": "foreign_hidden",
+            "label": "Foreign Hidden",
+            "pct": round(foreign_hidden, 4),
+            "color": CT_COMPOSITION_COLORS["foreign_hidden"],
+            "description": "Foreign investor di bawah ambang 1%.",
+        },
+        {
+            "key": "retail",
+            "label": "Retail",
+            "pct": round(retail, 4),
+            "color": CT_COMPOSITION_COLORS["retail"],
+            "description": "Pemegang ritel / masyarakat.",
+        },
+        {
+            "key": "local_non_retail",
+            "label": "Lokal Non-Retail",
+            "pct": round(local_non_retail, 4),
+            "color": CT_COMPOSITION_COLORS["local_non_retail"],
+            "description": "Lokal non-ritel dan sisa komposisi.",
+        },
+    ]
+    return {
+        "basis": "ct_baseline_pct_history",
+        "period_label": label or str(latest.get("month_key") or "Baseline CT"),
+        "period_date": None,
+        "total_pct": _round(sum(item["pct"] for item in items), 3),
+        "items": items,
+        "note": (
+            "Komposisi dari baseline CT (pct_asing, pct_asing_lt1, pct_ritel). "
+            "Foreign Named = total foreign - foreign hidden; lokal non-ritel = sisa."
+        ),
+    }
+
+
+def _ct_history(
+    points: list[dict[str, Any]],
+    sid_points: list[dict[str, Any]],
+    labels: dict[str, str],
+) -> list[dict[str, Any]]:
+    sid_by_index = {index: item for index, item in enumerate(sid_points)}
+    history: list[dict[str, Any]] = []
+    for index, point in enumerate(points):
+        if point.get("pct_asing") is None:
+            continue
+        foreign_total = _f(point.get("pct_asing"))
+        foreign_hidden = _f(point.get("pct_asing_lt1"))
+        retail = _f(point.get("pct_ritel"))
+        sid_point = sid_by_index.get(index) or {}
+        history.append(
+            {
+                "period_label": labels.get(
+                    str(point.get("month_key")), str(point.get("month_key"))
+                ),
+                "period_date": sid_point.get("period"),
+                "total_sid": sid_point.get("sid"),
+                "sid_change_mom": sid_point.get("change"),
+                "sid_change_pct": sid_point.get("change_pct"),
+                "foreign_named_pct": round(max(0.0, foreign_total - foreign_hidden), 4),
+                "foreign_hidden_pct": round(foreign_hidden, 4),
+                "retail_pct": round(retail, 4),
+                "local_non_retail_pct": round(
+                    max(0.0, 100.0 - foreign_total - retail), 4
+                ),
+            }
+        )
+    return history
 
 
 def _holder_rows(db: Session, ticker: str) -> list[dict[str, Any]]:
@@ -473,7 +637,7 @@ def _holder_rows(db: Session, ticker: str) -> list[dict[str, Any]]:
 
 
 @router.get("/stock/{ticker}", summary="Profil kepemilikan satu emiten")
-@cached(ttl_seconds=3600, prefix="ownership_stock")
+@cached(ttl_seconds=3600, prefix="ownership_stock_v4")
 def get_stock_ownership(ticker: str, db: Session = Depends(get_db)) -> dict[str, Any]:
     t = ticker.upper().replace(".JK", "").strip()
     if not t:
@@ -484,8 +648,50 @@ def get_stock_ownership(ticker: str, db: Session = Depends(get_db)) -> dict[str,
     monthly = _monthly_snapshot(db, [t]).get(t)
     aggregate = _holder_aggregates(db, [t]).get(t)
     holders = _holder_rows(db, t)
+    shares = _company_shares(db, t)
 
-    if not meta and not price and not monthly and not holders:
+    ct_meta_row = (ct.ticker_meta_map(db, [t]) or {}).get(t) or {}
+    ct_holders = ct.holders(db, t)
+    ct_points = ct.pct_history(db, t)
+    ct_sid = ct.sid_history(db, t)
+    ct_t5 = ct.t5_rows(db, [t], limit=100)
+    ct_labels = ct.month_labels(db)
+    ct_meta_snapshot = ct.snapshot_meta(db)
+    ct_last_update = ((ct_meta_snapshot or {}).get("meta") or {}).get("last_update_date")
+
+    if not price and ct_meta_row.get("price") is not None:
+        price = {
+            "date": None,
+            "close": _round(ct_meta_row.get("price"), 4),
+            "previous_close": None,
+            "change_1d_pct": None,
+            "month_start_close": None,
+            "mtd_pct": None,
+            "source": "ct_baseline",
+        }
+
+    listed_shares = (shares or {}).get("listed_shares") or ct_meta_row.get("sec_num")
+    market_cap = (
+        _round(price["close"] * listed_shares, 2)
+        if price and price.get("close") and listed_shares
+        else None
+    )
+    if market_cap is None and ct_meta_row.get("mktcap_b") is not None:
+        market_cap = _round(_f(ct_meta_row.get("mktcap_b")) * 1_000_000_000, 2)
+    market_cap_b = (
+        _round(market_cap / 1_000_000_000, 2)
+        if market_cap is not None
+        else (ct_meta_row.get("mktcap_b") or None)
+    )
+
+    if (
+        not meta
+        and not price
+        and not monthly
+        and not holders
+        and not ct_meta_row
+        and not ct_holders
+    ):
         raise HTTPException(status_code=404, detail=f"Data kepemilikan {t} tidak ditemukan")
 
     summary = aggregate or {
@@ -510,29 +716,70 @@ def get_stock_ownership(ticker: str, db: Session = Depends(get_db)) -> dict[str,
     )
     history = _monthly_history(db, t) if monthly else []
 
+    ct_composition = _ct_composition(
+        ct_points,
+        ct_labels.get(str(ct_points[-1].get("month_key"))) if ct_points else None,
+    )
+    ct_history = _ct_history(ct_points, ct_sid, ct_labels)
+    smtracker_total_sid = monthly.get("total_sid") if monthly else None
+    total_sid = ct_sid[-1]["sid"] if ct_sid else smtracker_total_sid
+    ct_free_float_pct = (
+        _round(_f(ct_meta_row.get("free_float")) * 100.0, 2)
+        if ct_meta_row.get("free_float") is not None
+        else None
+    )
+    free_float_pct = summary.get("free_float_est")
+    if (free_float_pct is None or free_float_pct == 0) and ct_free_float_pct is not None:
+        free_float_pct = ct_free_float_pct
+    conglomerate = (ct_meta_row.get("konglo") or "").strip()
+    if conglomerate in ("", "-"):
+        conglomerate = None
+    has_ct = bool(ct_meta_row or ct_holders or ct_points or ct_sid or ct_t5)
+
     return {
         "ticker": t,
-        "name": (meta or {}).get("name", t),
+        "name": (meta or {}).get("name") or ct_meta_row.get("issuer") or t,
         "sector": (meta or {}).get("sector", "-"),
         "price": price,
         "profile": {
-            "market_cap": None,
-            "shares_outstanding": None,
-            "free_float_pct": summary.get("free_float_est"),
-            "total_sid": monthly.get("total_sid") if monthly else None,
+            "market_cap": market_cap,
+            "market_cap_b": market_cap_b,
+            "shares_outstanding": listed_shares,
+            "free_float_pct": free_float_pct,
+            "ct_free_float_pct": ct_free_float_pct,
+            "total_sid": total_sid,
+            "smtracker_total_sid": smtracker_total_sid,
             "avg_retail_shares": None,
-            "conglomerate": None,
+            "conglomerate": conglomerate,
+            "badge": ct_meta_row.get("badge"),
+            "scripless_lot": ct_meta_row.get("sl_ribu_lot"),
+            "pct_scrip": ct_meta_row.get("pct_sl"),
+            "source": "ct_baseline" if ct_meta_row else "smtracker",
         },
         "summary": summary,
         "composition": composition,
         "history": history,
+        "ct_composition": ct_composition,
+        "ct_history": ct_history,
         "holders": holders,
-        "transactions": [],
-        "data_quality": _data_quality(bool(holders), bool(monthly)),
+        "ct_holders": ct_holders,
+        "ct_sid_history": ct_sid,
+        "transactions": ct_t5,
+        "t5_summary": ct.t5_summary(ct_t5),
+        "data_quality": _data_quality(
+            bool(holders) or bool(ct_holders),
+            bool(monthly),
+            has_market_cap=market_cap is not None,
+            has_periodized=bool(ct_holders),
+            has_t5=bool(ct_t5),
+            has_sid=bool(ct_sid),
+            has_ct_baseline=has_ct,
+        ),
         "as_of": {
             "price": (price or {}).get("date"),
             "monthly": (monthly or {}).get("period_date"),
             "shareholders": "snapshot saat ini",
+            "ct_baseline": ct_last_update,
         },
     }
 
@@ -868,15 +1115,32 @@ def _group_payload(db: Session, group_id: str, group: dict[str, Any]) -> dict[st
     prices = _price_snapshot(db, tickers)
     holders = _holder_aggregates(db, tickers)
     monthly = _monthly_snapshot(db, tickers)
+    ct_meta_map = ct.ticker_meta_map(db, tickers)
+    ct_latest_pct = ct.latest_pct_map(db, tickers)
+    ct_holder_agg = ct.holder_aggregates(db, tickers)
+    ct_sid_map = ct.latest_sid_map(db, tickers)
+    shares_map = _company_shares_map(db, tickers)
 
     constituents = []
     for t in tickers:
         price = prices.get(t) or {}
         holder = holders.get(t) or {}
         m = monthly.get(t) or {}
+        ctm = ct_meta_map.get(t) or {}
+        pct = ct_latest_pct.get(t) or {}
+        ct_holder = ct_holder_agg.get(t) or {}
+        market_cap_b = ctm.get("mktcap_b")
+        if market_cap_b is None and price.get("close") and shares_map.get(t):
+            market_cap_b = _f(price.get("close")) * _f(shares_map.get(t)) / 1_000_000_000
+        free_float_est = holder.get("free_float_est", 0.0)
+        if (free_float_est is None or free_float_est == 0) and ctm.get("free_float") is not None:
+            free_float_est = _round(_f(ctm.get("free_float")) * 100.0, 2)
+        foreign_total = pct.get("pct_asing")
+        foreign_hidden = pct.get("pct_asing_lt1")
+        retail_pct = pct.get("pct_ritel")
         constituents.append({
             "ticker": t,
-            "name": (meta.get(t) or {}).get("name", t),
+            "name": (meta.get(t) or {}).get("name") or ctm.get("issuer") or t,
             "sector": (meta.get(t) or {}).get("sector", "-"),
             "price": price.get("close"),
             "price_date": price.get("date"),
@@ -886,7 +1150,13 @@ def _group_payload(db: Session, group_id: str, group: dict[str, Any]) -> dict[st
             "controlling_pct": holder.get("controlling_pct", 0.0),
             "public_pct": holder.get("public_pct", 0.0),
             "max_holder_pct": holder.get("max_holder_pct", 0.0),
-            "free_float_est": holder.get("free_float_est", 0.0),
+            "free_float_est": free_float_est,
+            "market_cap_b": _round(market_cap_b, 2) if market_cap_b is not None else None,
+            "big_player_pct": _round(ct_holder.get("total_pct"), 2) if ct_holder else None,
+            "foreign_total_pct": _round(foreign_total, 2) if foreign_total is not None else None,
+            "foreign_hidden_pct": _round(foreign_hidden, 2) if foreign_hidden is not None else None,
+            "retail_pct": _round(retail_pct, 2) if retail_pct is not None else None,
+            "sid": ct_sid_map.get(t),
             "monthly": {
                 "period_label": m.get("period_label"),
                 "total_sid": m.get("total_sid"),
@@ -897,20 +1167,44 @@ def _group_payload(db: Session, group_id: str, group: dict[str, Any]) -> dict[st
             } if m else None,
         })
 
-    constituents.sort(
-        key=lambda x: (
-            x["mtd_pct"] is None,
-            -_f(x["mtd_pct"]),
-            x["ticker"],
+    has_market_cap = any(c["market_cap_b"] is not None for c in constituents)
+    if has_market_cap:
+        constituents.sort(
+            key=lambda x: (
+                x["market_cap_b"] is None,
+                -_f(x["market_cap_b"]),
+                x["ticker"],
+            )
         )
-    )
+    else:
+        constituents.sort(
+            key=lambda x: (
+                x["mtd_pct"] is None,
+                -_f(x["mtd_pct"]),
+                x["ticker"],
+            )
+        )
 
-    covered = [c for c in constituents if c["holder_count"] > 0]
+    covered = [
+        c
+        for c in constituents
+        if c["holder_count"] > 0 or c.get("big_player_pct") is not None
+    ]
     mtd_values = [_f(c["mtd_pct"]) for c in constituents if c["mtd_pct"] is not None]
     public_values = [_f(c["public_pct"]) for c in covered]
     controlling_values = [_f(c["controlling_pct"]) for c in covered]
     monthly_covered = [c for c in constituents if c["monthly"]]
     sid_values = [_f(c["monthly"].get("total_sid")) for c in monthly_covered]
+    ct_sid_values = [int(c["sid"]) for c in constituents if c.get("sid") is not None]
+    market_cap_values = [
+        _f(c["market_cap_b"])
+        for c in constituents
+        if c.get("market_cap_b") is not None
+    ]
+    market_cap_total = (
+        _round(sum(market_cap_values), 2) if market_cap_values else None
+    )
+    has_ct = bool(ct_meta_map or ct_latest_pct or ct_holder_agg or ct_sid_map)
 
     top_stocks = sorted(
         [c for c in constituents if c["mtd_pct"] is not None],
@@ -933,22 +1227,29 @@ def _group_payload(db: Session, group_id: str, group: dict[str, Any]) -> dict[st
         "holder_rows": sum(int(c["holder_count"] or 0) for c in covered),
         "monthly_covered": len(monthly_covered),
         "sid_total_covered": int(sum(sid_values)) if sid_values else None,
+        "sid_total": int(sum(ct_sid_values)) if ct_sid_values else None,
         "top_stocks": [
             {"ticker": c["ticker"], "name": c["name"], "mtd_pct": c["mtd_pct"]}
             for c in top_stocks
         ],
-        "market_cap": None,
+        "market_cap": market_cap_total,
+        "market_cap_b": market_cap_total,
+        "market_cap_available": bool(market_cap_values),
+        "market_cap_unit": "miliar_idr",
+        "ct_baseline": has_ct,
         "constituents": constituents,
     }
     return payload
 
 
 @router.get("/groups", summary="Grup konglomerasi dan peringkat MTD")
-@cached(ttl_seconds=7200, prefix="ownership_groups")
+@cached(ttl_seconds=7200, prefix="ownership_groups_v2")
 def get_groups(db: Session = Depends(get_db)) -> dict[str, Any]:
+    ct_group_map = ct.groups(db)
+    group_map = ct_group_map or CONGLOMERATE_GROUPS
     groups = []
     all_tickers = set()
-    for group_id, group in CONGLOMERATE_GROUPS.items():
+    for group_id, group in group_map.items():
         payload = _group_payload(db, group_id, group)
         groups.append(payload)
         all_tickers.update(str(t).upper() for t in group.get("known_tickers", []))
@@ -963,35 +1264,49 @@ def get_groups(db: Session = Depends(get_db)) -> dict[str, Any]:
 
     latest_price_date = db.execute(text("SELECT MAX(date) FROM prices")).scalar()
     total_tickers = db.execute(text("SELECT COUNT(*) FROM tickers")).scalar() or 0
+    market_cap_available = any(g["market_cap_available"] for g in groups)
+    t5_available = bool(ct.t5_rows(db, limit=1))
+    using_ct = bool(ct_group_map)
 
+    coverage_note = (
+        "Grup, market cap, SID, dan transaksi T5 berasal dari baseline CT "
+        "yang diisolasi di schema ct_baseline. Baseline ini tidak dipakai di jalur sinyal."
+        if using_ct
+        else (
+            "Grup yang tersedia adalah preset yang sudah dipetakan di backend. "
+            "Market cap, SID, dan transaksi T5 belum tersedia."
+        )
+    )
     return {
         "as_of": latest_price_date.isoformat() if latest_price_date else None,
         "coverage": {
             "mapped_groups": len(groups),
             "mapped_tickers": len(all_tickers),
             "total_tickers": int(total_tickers),
-            "market_cap_available": False,
-            "t5_available": False,
-            "note": (
-                "Grup yang tersedia adalah preset yang sudah dipetakan di backend. "
-                "Market cap per emiten dan transaksi T5 belum tersedia."
-            ),
+            "market_cap_available": market_cap_available,
+            "t5_available": t5_available,
+            "ct_baseline": using_ct,
+            "note": coverage_note,
         },
         "top_groups": groups[:10],
         "groups": groups,
         "notes": [
             "Peringkat menggunakan rata-rata sederhana perubahan harga MTD, bukan weighted market cap.",
             "Emiten tanpa harga bulan berjalan tidak masuk rata-rata.",
-            "Jumlah grup mengikuti preset CONGLOMERATE_GROUPS yang sudah ada (12 grup).",
+            (
+                f"Jumlah grup mengikuti baseline CT ({len(groups)} grup)."
+                if using_ct
+                else f"Jumlah grup mengikuti preset CONGLOMERATE_GROUPS ({len(groups)} grup)."
+            ),
         ],
     }
 
 
 @router.get("/groups/{group_id}", summary="Detail satu grup konglomerasi")
-@cached(ttl_seconds=7200, prefix="ownership_group_detail")
+@cached(ttl_seconds=7200, prefix="ownership_group_detail_v2")
 def get_group_detail(group_id: str, db: Session = Depends(get_db)) -> dict[str, Any]:
     key = group_id.lower().strip()
-    group = CONGLOMERATE_GROUPS.get(key)
+    group = ct.get_group(db, key) or CONGLOMERATE_GROUPS.get(key)
     if not group:
         raise HTTPException(status_code=404, detail="Grup konglomerasi tidak ditemukan")
 
@@ -1040,6 +1355,26 @@ def get_group_detail(group_id: str, db: Session = Depends(get_db)) -> dict[str, 
                 ],
             })
 
+    transactions = ct.t5_rows(db, tickers, limit=300)
+    t5_summary = ct.t5_summary(transactions)
+    has_ct = bool(payload.get("ct_baseline"))
+    notes = [
+        "Tabel emiten memakai snapshot pemegang saham dan harga terbaru.",
+        "Jejaring kepemilikan memakai endpoint network-graph existing.",
+    ]
+    if payload.get("market_cap_available"):
+        notes.append(
+            "Market cap dihitung dari baseline CT atau harga terakhir x listed shares IDX."
+        )
+    else:
+        notes.append("Market cap belum tersedia untuk grup ini.")
+    if transactions:
+        notes.append(
+            "Transaksi T5 berasal dari baseline CT (quarantined), bukan data sinyal."
+        )
+    else:
+        notes.append("Transaksi T5 belum tersedia untuk emiten grup ini.")
+
     return {
         "group": {
             "id": payload["id"],
@@ -1056,23 +1391,27 @@ def get_group_detail(group_id: str, db: Session = Depends(get_db)) -> dict[str, 
             "holder_rows": payload["holder_rows"],
             "monthly_covered": payload["monthly_covered"],
             "sid_total_covered": payload["sid_total_covered"],
+            "sid_total": payload["sid_total"],
             "top_stocks": payload["top_stocks"],
-            "market_cap": None,
+            "market_cap": payload["market_cap"],
+            "market_cap_b": payload["market_cap_b"],
+            "market_cap_available": payload["market_cap_available"],
+            "market_cap_unit": payload["market_cap_unit"],
+            "ct_baseline": has_ct,
         },
         "constituents": payload["constituents"],
         "top_holdings": top_holdings,
-        "transactions": [],
+        "transactions": transactions,
+        "t5_summary": t5_summary,
         "data_quality": {
             "shareholder_snapshot": True,
             "price_mtd": True,
             "monthly_composition": payload["monthly_covered"] > 0,
-            "market_cap": False,
-            "t5_transactions": False,
-            "notes": [
-                "Tabel emiten memakai snapshot pemegang saham dan harga terbaru.",
-                "Market cap dan transaksi T5 belum tersedia.",
-                "Jejaring kepemilikan memakai endpoint network-graph existing.",
-            ],
+            "market_cap": bool(payload["market_cap_available"]),
+            "t5_transactions": bool(transactions),
+            "sid_history": payload["sid_total"] is not None,
+            "ct_baseline": has_ct,
+            "notes": notes,
         },
     }
 
@@ -1094,6 +1433,29 @@ STOCK_CONDITIONS: dict[str, tuple[str, Optional[str]]] = {
     "foreign_outflow_5d": ("Foreign net sell 5 hari", "COALESCE(f.foreign_5d, 0) < 0"),
 }
 
+STOCK_CONDITION_GROUPS = {
+    "all": "ownership",
+    "controlling_high": "ownership",
+    "controlling_low": "ownership",
+    "public_high": "ownership",
+    "public_low": "ownership",
+    "many_holders": "ownership",
+    "few_holders": "ownership",
+    "top_holder_dominant": "ownership",
+    "treasury": "ownership",
+    "cross_holding": "ownership",
+    "price_up_mtd": "price",
+    "price_down_mtd": "price",
+    "foreign_inflow_5d": "flow",
+    "foreign_outflow_5d": "flow",
+}
+
+CONDITION_GROUP_LABELS = {
+    "ownership": "Kepemilikan",
+    "price": "Harga",
+    "flow": "Arus asing",
+}
+
 INVESTOR_CONDITIONS: dict[str, tuple[str, Optional[str]]] = {
     "all": ("Semua investor", None),
     "multi_holding": ("Memegang >= 5 emiten", "ticker_count >= 5"),
@@ -1104,33 +1466,146 @@ INVESTOR_CONDITIONS: dict[str, tuple[str, Optional[str]]] = {
     "single_holding": ("Hanya 1 emiten", "ticker_count = 1"),
 }
 
+STOCK_SORT_LABELS = {
+    "default": "Default (top holder)",
+    "ticker": "Ticker",
+    "name": "Nama emiten",
+    "holders": "Jumlah pemegang",
+    "controlling": "Porsi pengendali",
+    "public": "Porsi publik",
+    "top_holder": "Porsi top holder",
+    "substantial": "Porsi substantial",
+    "treasury": "Porsi treasury",
+    "market_cap": "Market cap",
+    "mtd": "Perubahan MTD",
+    "foreign_5d": "Foreign flow 5D",
+}
+
+STOCK_SORT_SQL = {
+    "ticker": "h.ticker",
+    "name": "name",
+    "holders": "h.holder_count",
+    "controlling": "h.controlling_pct",
+    "public": "h.public_pct",
+    "top_holder": "h.max_holder_pct",
+    "substantial": "h.substantial_pct",
+    "treasury": "h.treasury_pct",
+    "market_cap": "(l.close * sh.listed_shares / 1000000000.0)",
+    "mtd": "mtd_pct",
+    "foreign_5d": "f.foreign_5d",
+}
+
+INVESTOR_SORT_LABELS = {
+    "default": "Default (jumlah emiten)",
+    "name": "Nama investor",
+    "tickers": "Jumlah emiten",
+    "total_pct": "Total porsi",
+    "max_pct": "Porsi maksimum",
+    "controlling": "Jumlah pengendali",
+    "substantial": "Jumlah substantial",
+    "sectors": "Jumlah sektor",
+}
+
+INVESTOR_SORT_SQL = {
+    "name": "name",
+    "tickers": "ticker_count",
+    "total_pct": "total_pct",
+    "max_pct": "max_pct",
+    "controlling": "controlling_count",
+    "substantial": "substantial_count",
+    "sectors": "sector_count",
+}
+
 UNSUPPORTED_CONDITIONS = [
     {"id": "delta_holding", "label": "Delta kepemilikan bulanan", "reason": "Periodized holdings belum tersedia."},
     {"id": "sid_change", "label": "Perubahan SID", "reason": "Hanya snapshot KSEI bulanan untuk 15 emiten."},
     {"id": "t5", "label": "Transaksi T5", "reason": "Tabel transaksi T5 belum tersedia."},
     {"id": "gl", "label": "G/L portofolio", "reason": "Butuh periodized holdings dan modal."},
-    {"id": "market_cap", "label": "Market cap", "reason": "Shares outstanding per emiten belum tersedia."},
 ]
 
 
+def _explorer_sectors(db: Session) -> list[str]:
+    rows = db.execute(
+        text(
+            """
+            SELECT DISTINCT sector
+            FROM tickers
+            WHERE sector IS NOT NULL AND btrim(sector) <> ''
+            ORDER BY sector
+            """
+        )
+    ).fetchall()
+    return [str(row[0]) for row in rows]
+
+
 @router.get("/explorer", summary="Explorer kepemilikan dan transaksi")
-@cached(ttl_seconds=1800, prefix="ownership_explorer")
+@cached(ttl_seconds=1800, prefix="ownership_explorer_v2")
 def get_explorer(
     mode: str = Query("stocks", pattern="^(stocks|investors)$"),
     condition: str = Query("all"),
     q: str = Query(""),
+    sector: str = Query(""),
+    min_holders: Optional[int] = Query(None, ge=0),
+    max_holders: Optional[int] = Query(None, ge=0),
+    min_controlling_pct: Optional[float] = Query(None, ge=0, le=100),
+    max_controlling_pct: Optional[float] = Query(None, ge=0, le=100),
+    min_public_pct: Optional[float] = Query(None, ge=0, le=100),
+    max_public_pct: Optional[float] = Query(None, ge=0, le=100),
+    min_top_holder_pct: Optional[float] = Query(None, ge=0, le=100),
+    max_top_holder_pct: Optional[float] = Query(None, ge=0, le=100),
+    min_market_cap_b: Optional[float] = Query(None, ge=0),
+    max_market_cap_b: Optional[float] = Query(None, ge=0),
+    mtd: str = Query("all", pattern="^(all|up|down)$"),
+    foreign_flow: str = Query("all", pattern="^(all|inflow|outflow)$"),
+    has_treasury: bool = Query(False),
+    min_tickers: Optional[int] = Query(None, ge=0),
+    max_tickers: Optional[int] = Query(None, ge=0),
+    min_max_pct: Optional[float] = Query(None, ge=0, le=100),
+    max_max_pct: Optional[float] = Query(None, ge=0, le=100),
+    min_sector_count: Optional[int] = Query(None, ge=0),
+    sort: str = Query("default"),
+    order: str = Query("desc", pattern="^(asc|desc)$"),
     limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     term = f"%{q.strip()}%" if q.strip() else None
+    params: dict[str, Any] = {"limit": limit, "offset": offset}
+    sectors = _explorer_sectors(db)
 
     if mode == "investors":
         if condition not in INVESTOR_CONDITIONS:
             raise HTTPException(status_code=400, detail="Kondisi investor tidak dikenal")
+        if sort not in INVESTOR_SORT_LABELS:
+            raise HTTPException(status_code=400, detail="Urutan investor tidak dikenal")
+
         label, clause = INVESTOR_CONDITIONS[condition]
-        where = clause or "TRUE"
+        where_parts = [clause] if clause else []
         if term:
-            where += " AND name ILIKE :term"
+            where_parts.append("name ILIKE :term")
+            params["term"] = term
+        if min_tickers is not None:
+            where_parts.append("ticker_count >= :min_tickers")
+            params["min_tickers"] = min_tickers
+        if max_tickers is not None:
+            where_parts.append("ticker_count <= :max_tickers")
+            params["max_tickers"] = max_tickers
+        if min_max_pct is not None:
+            where_parts.append("max_pct >= :min_max_pct")
+            params["min_max_pct"] = min_max_pct
+        if max_max_pct is not None:
+            where_parts.append("max_pct <= :max_max_pct")
+            params["max_max_pct"] = max_max_pct
+        if min_sector_count is not None:
+            where_parts.append("sector_count >= :min_sector_count")
+            params["min_sector_count"] = min_sector_count
+        where = " AND ".join(where_parts) or "TRUE"
+
+        if sort == "default":
+            order_clause = "ticker_count DESC, total_pct DESC, name ASC"
+        else:
+            order_clause = f"{INVESTOR_SORT_SQL[sort]} {order.upper()} NULLS LAST, name ASC"
+
         rows = db.execute(
             text(f"""
                 WITH inv AS (
@@ -1153,13 +1628,14 @@ def get_explorer(
                     GROUP BY cs.name
                 )
                 SELECT name, ticker_count, total_pct, max_pct, controlling_count,
-                       substantial_count, sector_count, tickers[1:5] AS sample_tickers
+                       substantial_count, sector_count, tickers[1:5] AS sample_tickers,
+                       COUNT(*) OVER() AS total_count
                 FROM inv
                 WHERE {where}
-                ORDER BY ticker_count DESC, total_pct DESC, name ASC
-                LIMIT :limit
+                ORDER BY {order_clause}
+                LIMIT :limit OFFSET :offset
             """),
-            {"term": term, "limit": limit} if term else {"limit": limit},
+            params,
         ).fetchall()
         results = [
             {
@@ -1174,16 +1650,25 @@ def get_explorer(
             }
             for r in rows
         ]
+        total = int(rows[0][8]) if rows else 0
         return {
             "mode": "investors",
             "condition": condition,
             "condition_label": label,
             "count": len(results),
+            "total": total,
+            "limit": limit,
+            "offset": offset,
             "results": results,
             "conditions": [
                 {"id": key, "label": value[0], "available": True}
                 for key, value in INVESTOR_CONDITIONS.items()
             ],
+            "condition_groups": [],
+            "sorts": [
+                {"id": key, "label": value} for key, value in INVESTOR_SORT_LABELS.items()
+            ],
+            "sectors": sectors,
             "unsupported_conditions": UNSUPPORTED_CONDITIONS,
             "data_quality": {
                 "source": "company_shareholders",
@@ -1192,16 +1677,75 @@ def get_explorer(
                 "notes": [
                     "Hasil dihitung dari snapshot pemegang saham saat ini.",
                     "Delta bulanan, T5, dan G/L belum tersedia.",
+                    "Filter sektor dan pasar hanya berlaku untuk mode saham.",
                 ],
             },
         }
 
     if condition not in STOCK_CONDITIONS:
         raise HTTPException(status_code=400, detail="Kondisi saham tidak dikenal")
+    if sort not in STOCK_SORT_LABELS:
+        raise HTTPException(status_code=400, detail="Urutan saham tidak dikenal")
+
     label, clause = STOCK_CONDITIONS[condition]
-    where = clause or "TRUE"
+    where_parts = [clause] if clause else []
     if term:
-        where += " AND (h.ticker ILIKE :term OR t.name ILIKE :term)"
+        where_parts.append("(h.ticker ILIKE :term OR t.name ILIKE :term)")
+        params["term"] = term
+    if sector.strip():
+        where_parts.append("LOWER(COALESCE(t.sector, '')) = LOWER(:sector)")
+        params["sector"] = sector.strip()
+    if min_holders is not None:
+        where_parts.append("h.holder_count >= :min_holders")
+        params["min_holders"] = min_holders
+    if max_holders is not None:
+        where_parts.append("h.holder_count <= :max_holders")
+        params["max_holders"] = max_holders
+    if min_controlling_pct is not None:
+        where_parts.append("h.controlling_pct >= :min_controlling_pct")
+        params["min_controlling_pct"] = min_controlling_pct
+    if max_controlling_pct is not None:
+        where_parts.append("h.controlling_pct <= :max_controlling_pct")
+        params["max_controlling_pct"] = max_controlling_pct
+    if min_public_pct is not None:
+        where_parts.append("h.public_pct >= :min_public_pct")
+        params["min_public_pct"] = min_public_pct
+    if max_public_pct is not None:
+        where_parts.append("h.public_pct <= :max_public_pct")
+        params["max_public_pct"] = max_public_pct
+    if min_top_holder_pct is not None:
+        where_parts.append("h.max_holder_pct >= :min_top_holder_pct")
+        params["min_top_holder_pct"] = min_top_holder_pct
+    if max_top_holder_pct is not None:
+        where_parts.append("h.max_holder_pct <= :max_top_holder_pct")
+        params["max_top_holder_pct"] = max_top_holder_pct
+    market_cap_expr = "(l.close * sh.listed_shares / 1000000000.0)"
+    if min_market_cap_b is not None:
+        where_parts.append(
+            f"l.close IS NOT NULL AND sh.listed_shares IS NOT NULL AND {market_cap_expr} >= :min_market_cap_b"
+        )
+        params["min_market_cap_b"] = min_market_cap_b
+    if max_market_cap_b is not None:
+        where_parts.append(
+            f"l.close IS NOT NULL AND sh.listed_shares IS NOT NULL AND {market_cap_expr} <= :max_market_cap_b"
+        )
+        params["max_market_cap_b"] = max_market_cap_b
+    if mtd == "up":
+        where_parts.append("l.close IS NOT NULL AND m.close > 0 AND (l.close / m.close - 1) > 0")
+    elif mtd == "down":
+        where_parts.append("l.close IS NOT NULL AND m.close > 0 AND (l.close / m.close - 1) < 0")
+    if foreign_flow == "inflow":
+        where_parts.append("COALESCE(f.foreign_5d, 0) > 0")
+    elif foreign_flow == "outflow":
+        where_parts.append("COALESCE(f.foreign_5d, 0) < 0")
+    if has_treasury:
+        where_parts.append("h.treasury_pct > 0")
+    where = " AND ".join(where_parts) or "TRUE"
+
+    if sort == "default":
+        order_clause = "h.max_holder_pct DESC NULLS LAST, h.ticker ASC"
+    else:
+        order_clause = f"{STOCK_SORT_SQL[sort]} {order.upper()} NULLS LAST, h.ticker ASC"
 
     rows = db.execute(
         text(f"""
@@ -1260,17 +1804,22 @@ def get_explorer(
                    m.close AS month_close,
                    CASE WHEN l.close IS NOT NULL AND m.close > 0
                         THEN ((l.close / m.close) - 1) * 100 ELSE NULL END AS mtd_pct,
-                   f.foreign_5d
+                   f.foreign_5d,
+                   CASE WHEN l.close IS NOT NULL AND sh.listed_shares IS NOT NULL
+                        THEN (l.close * sh.listed_shares / 1000000000.0)
+                        ELSE NULL END AS market_cap_b,
+                   COUNT(*) OVER() AS total_count
             FROM holder_agg h
             LEFT JOIN tickers t ON t.ticker = h.ticker
             LEFT JOIN latest_prices l ON l.ticker = h.ticker
             LEFT JOIN month_prices m ON m.ticker = h.ticker
             LEFT JOIN flow_agg f ON f.ticker = h.ticker
+            LEFT JOIN company_shares sh ON sh.ticker = h.ticker
             WHERE {where}
-            ORDER BY h.max_holder_pct DESC, h.ticker ASC
-            LIMIT :limit
+            ORDER BY {order_clause}
+            LIMIT :limit OFFSET :offset
         """),
-        {"term": term, "limit": limit} if term else {"limit": limit},
+        params,
     ).fetchall()
 
     results = [
@@ -1291,29 +1840,50 @@ def get_explorer(
             "price_date": r[13].isoformat() if r[13] else None,
             "mtd_pct": _round(r[15], 2) if r[15] is not None else None,
             "foreign_5d": _round(r[16], 2) if r[16] is not None else None,
+            "market_cap_b": _round(r[17], 2) if r[17] is not None else None,
         }
         for r in rows
     ]
+    total = int(rows[0][18]) if rows else 0
+    shares_available = bool(
+        db.execute(text("SELECT EXISTS (SELECT 1 FROM company_shares)")).scalar()
+    )
     return {
         "mode": "stocks",
         "condition": condition,
         "condition_label": label,
         "count": len(results),
+        "total": total,
+        "limit": limit,
+        "offset": offset,
         "results": results,
         "conditions": [
-            {"id": key, "label": value[0], "available": True}
+            {
+                "id": key,
+                "label": value[0],
+                "available": True,
+                "category": STOCK_CONDITION_GROUPS.get(key, "ownership"),
+            }
             for key, value in STOCK_CONDITIONS.items()
         ],
+        "condition_groups": [
+            {"id": key, "label": value} for key, value in CONDITION_GROUP_LABELS.items()
+        ],
+        "sorts": [
+            {"id": key, "label": value} for key, value in STOCK_SORT_LABELS.items()
+        ],
+        "sectors": sectors,
         "unsupported_conditions": UNSUPPORTED_CONDITIONS,
         "data_quality": {
-            "source": "company_shareholders + prices + broker_flow",
+            "source": "company_shareholders + prices + broker_flow + company_shares",
             "periodized_holdings": False,
             "t5_transactions": False,
-            "market_cap": False,
+            "market_cap": shares_available,
             "notes": [
                 "Hasil dihitung dari snapshot pemegang saham saat ini.",
                 "Delta bulanan, T5, SID history, dan G/L belum tersedia.",
-                "Market cap tidak dipakai karena shares outstanding belum tersedia.",
+                "Market cap = harga terakhir x listed shares IDX (miliar Rupiah); null jika shares belum tersedia.",
+                "Filter dan sorting dijalankan di server; hasil mengikuti snapshot terbaru.",
             ],
         },
     }

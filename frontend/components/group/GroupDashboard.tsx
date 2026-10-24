@@ -49,8 +49,13 @@ interface GroupSummary {
   holder_rows: number;
   monthly_covered: number;
   sid_total_covered: number | null;
+  sid_total: number | null;
   top_stocks: GroupTopStock[];
   market_cap: number | null;
+  market_cap_b: number | null;
+  market_cap_available: boolean;
+  market_cap_unit: string;
+  ct_baseline: boolean;
 }
 
 interface GroupsResponse {
@@ -61,6 +66,7 @@ interface GroupsResponse {
     total_tickers: number;
     market_cap_available: boolean;
     t5_available: boolean;
+    ct_baseline: boolean;
     note: string;
   };
   top_groups: GroupSummary[];
@@ -81,6 +87,12 @@ interface Constituent {
   public_pct: number;
   max_holder_pct: number;
   free_float_est: number;
+  market_cap_b: number | null;
+  big_player_pct: number | null;
+  foreign_total_pct: number | null;
+  foreign_hidden_pct: number | null;
+  retail_pct: number | null;
+  sid: number | null;
   monthly: {
     period_label: string;
     total_sid: number;
@@ -104,14 +116,39 @@ interface GroupTopHolding {
   holdings: GroupHolding[];
 }
 
+interface T5Transaction {
+  ticker: string;
+  date: string | null;
+  broker: string | null;
+  name: string | null;
+  action: string | null;
+  change_lot: number | null;
+  value_m: number | null;
+  lot_after: number | null;
+  pct_juli: number | null;
+}
+
+interface T5Summary {
+  count: number;
+  buy_count: number;
+  sell_count: number;
+  buy_value_m: number;
+  sell_value_m: number;
+  net_value_m: number;
+}
+
 interface GroupDetail {
-  group: Omit<GroupSummary, "constituents">;
+  group: GroupSummary;
   constituents: Constituent[];
   top_holdings: GroupTopHolding[];
+  transactions: T5Transaction[];
+  t5_summary: T5Summary;
   data_quality: {
     monthly_composition: boolean;
     market_cap: boolean;
     t5_transactions: boolean;
+    sid_history: boolean;
+    ct_baseline: boolean;
     notes: string[];
   };
 }
@@ -301,6 +338,9 @@ export default function GroupDashboard() {
             <div className="flex items-center gap-2 flex-wrap">
               <Badge tone="primary">Grup terpilih</Badge>
               <Badge>{groupsData.coverage.mapped_groups} grup terpetakan</Badge>
+              {detail?.group.ct_baseline || groupsData.coverage.ct_baseline ? (
+                <Badge tone="up">Baseline CT</Badge>
+              ) : null}
               <span className="text-[10px] font-mono text-[var(--md-sys-color-on-surface-variant)]">
                 Harga per {fmtDate(groupsData.as_of)}
               </span>
@@ -317,7 +357,11 @@ export default function GroupDashboard() {
                 <span className="opacity-40">•</span>
                 <span>{detail.group.covered_tickers}/{detail.group.ticker_count} emiten tercakup</span>
                 <span className="opacity-40">•</span>
-                <span>{detail.group.monthly_covered} emiten punya snapshot KSEI</span>
+                <span>
+                  {detail.group.ct_baseline
+                    ? `${fmtNumber(detail.group.sid_total)} SID tercakup`
+                    : `${detail.group.monthly_covered} emiten punya snapshot KSEI`}
+                </span>
               </div>
             ) : null}
           </div>
@@ -409,7 +453,7 @@ export default function GroupDashboard() {
         </div>
       </div>
 
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
+      <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-2.5">
         <StatCard
           label="Rata-rata MTD"
           value={fmtSignedPct(detail?.group.avg_mtd_pct)}
@@ -435,6 +479,13 @@ export default function GroupDashboard() {
           value={fmtPct(detail?.group.controlling_pct_avg)}
           sub="Berdasarkan flag controlling"
           icon="ph:crown-duotone"
+        />
+        <StatCard
+          label="Market cap grup"
+          value={fmtMarketCapB(detail?.group.market_cap_b)}
+          sub={detail?.group.market_cap_available ? "Baseline CT / harga x shares" : "Belum tersedia"}
+          icon="ph:currency-circle-dollar-duotone"
+          tone="primary"
         />
       </div>
 
@@ -594,15 +645,90 @@ export default function GroupDashboard() {
             <SectionTitle
               icon="ph:receipt-duotone"
               title="Transaksi T5 grup"
-              subtitle="Transaksi besar emiten dalam grup"
+              subtitle={
+                detail?.t5_summary
+                  ? `${detail.t5_summary.count} transaksi · ${detail.t5_summary.buy_count} beli / ${detail.t5_summary.sell_count} jual`
+                  : "Transaksi besar emiten dalam grup"
+              }
+              action={
+                detail?.t5_summary && detail.t5_summary.count > 0 ? (
+                  <Badge tone={detail.t5_summary.net_value_m >= 0 ? "up" : "down"}>
+                    Net {detail.t5_summary.net_value_m >= 0 ? "+" : ""}
+                    {fmtNumber(detail.t5_summary.net_value_m, 2)} M
+                  </Badge>
+                ) : null
+              }
             />
-            <div className="mt-3">
-              <EmptyState
-                icon="ph:receipt-duotone"
-                title="Transaksi T5 belum tersedia"
-                description="Tabel transaksi T5 belum ada di read layer. Halaman ini tidak memakai data sintetis atau dataset pihak ketiga."
-              />
-            </div>
+            {detail && detail.transactions.length > 0 ? (
+              <div className="mt-3 max-h-[520px] overflow-auto rounded-xl border border-[var(--md-sys-color-outline-variant)]/50">
+                <table className="w-full min-w-[1050px] text-left text-[11px]">
+                  <thead className="sticky top-0 z-10 bg-[var(--md-sys-color-surface-container-high)] text-[9px] font-mono uppercase tracking-wider text-[var(--md-sys-color-on-surface-variant)]">
+                    <tr>
+                      <th className="px-3 py-2.5 font-bold">Tanggal</th>
+                      <th className="px-3 py-2.5 font-bold">Emiten</th>
+                      <th className="px-3 py-2.5 font-bold">Pemegang Saham</th>
+                      <th className="px-3 py-2.5 font-bold">Broker</th>
+                      <th className="px-3 py-2.5 font-bold">Aksi</th>
+                      <th className="px-3 py-2.5 font-bold text-right">Lot</th>
+                      <th className="px-3 py-2.5 font-bold text-right">Value (M)</th>
+                      <th className="px-3 py-2.5 font-bold text-right">Lot Setelah</th>
+                      <th className="px-3 py-2.5 font-bold text-right">% Kepemilikan</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--md-sys-color-outline-variant)]/40">
+                    {detail.transactions.map((tx, index) => {
+                      const action = (tx.action ?? "").toUpperCase();
+                      const lot = tx.change_lot ?? 0;
+                      return (
+                        <tr
+                          key={`${tx.ticker}-${tx.date}-${tx.broker}-${tx.name}-${index}`}
+                          className="hover:bg-[var(--md-sys-color-surface-container-high)]/40"
+                        >
+                          <td className="px-3 py-2.5 font-mono whitespace-nowrap">{tx.date ?? "—"}</td>
+                          <td className="px-3 py-2.5 font-mono font-bold text-[var(--md-sys-color-primary)]">
+                            {tx.ticker}
+                          </td>
+                          <td className="px-3 py-2.5 max-w-[260px]">
+                            <span className="line-clamp-2">{tx.name ?? "—"}</span>
+                          </td>
+                          <td className="px-3 py-2.5 font-mono">{tx.broker ?? "—"}</td>
+                          <td className="px-3 py-2.5">
+                            <Badge tone={action === "BUY" ? "up" : action === "SELL" ? "down" : "neutral"}>
+                              {action || "—"}
+                            </Badge>
+                          </td>
+                          <td
+                            className={`px-3 py-2.5 text-right font-mono font-bold whitespace-nowrap ${
+                              lot > 0 ? "text-emerald-500" : lot < 0 ? "text-rose-500" : ""
+                            }`}
+                          >
+                            {lot > 0 ? "+" : lot < 0 ? "-" : ""}
+                            {fmtLot(Math.abs(lot))}
+                          </td>
+                          <td className="px-3 py-2.5 text-right font-mono whitespace-nowrap">
+                            {tx.value_m != null ? `${fmtNumber(tx.value_m, 2)} M` : "—"}
+                          </td>
+                          <td className="px-3 py-2.5 text-right font-mono whitespace-nowrap">
+                            {fmtLot(tx.lot_after)}
+                          </td>
+                          <td className="px-3 py-2.5 text-right font-mono whitespace-nowrap">
+                            {fmtPct(tx.pct_juli)}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <div className="mt-3">
+                <EmptyState
+                  icon="ph:receipt-duotone"
+                  title="Belum ada transaksi T5 untuk grup ini"
+                  description="Baseline CT tidak memuat transaksi T5 untuk emiten di grup ini. Tidak ada data sintetis yang ditampilkan."
+                />
+              </div>
+            )}
           </Card>
         </div>
       ) : null}
@@ -627,7 +753,7 @@ export default function GroupDashboard() {
             </div>
           ) : detail ? (
             <div className="overflow-x-auto">
-              <table className="w-full text-left text-[11px]">
+              <table className="w-full min-w-[1420px] text-left text-[11px]">
                 <thead className="bg-[var(--md-sys-color-surface-container-high)]/70 text-[9px] font-mono uppercase tracking-wider text-[var(--md-sys-color-on-surface-variant)]">
                   <tr>
                     <th className="px-4 py-2.5 font-bold">#</th>
@@ -636,6 +762,11 @@ export default function GroupDashboard() {
                     <th className="px-4 py-2.5 font-bold text-right">Harga</th>
                     <th className="px-4 py-2.5 font-bold text-right">1D</th>
                     <th className="px-4 py-2.5 font-bold text-right">MTD</th>
+                    <th className="px-4 py-2.5 font-bold text-right">Big Player</th>
+                    <th className="px-4 py-2.5 font-bold text-right">Foreign Hidden</th>
+                    <th className="px-4 py-2.5 font-bold text-right">Retail</th>
+                    <th className="px-4 py-2.5 font-bold text-right">SID</th>
+                    <th className="px-4 py-2.5 font-bold text-right">Market Cap</th>
                     <th className="px-4 py-2.5 font-bold text-right">Holders</th>
                     <th className="px-4 py-2.5 font-bold text-right">Pengendali</th>
                     <th className="px-4 py-2.5 font-bold text-right">Publik</th>
@@ -667,6 +798,15 @@ export default function GroupDashboard() {
                       <td className={`px-4 py-2.5 text-right font-mono font-bold ${pctClass(item.mtd_pct)}`}>
                         {fmtSignedPct(item.mtd_pct)}
                       </td>
+                      <td className="px-4 py-2.5 text-right font-mono whitespace-nowrap">{fmtPct(item.big_player_pct)}</td>
+                      <td className="px-4 py-2.5 text-right font-mono whitespace-nowrap">{fmtPct(item.foreign_hidden_pct)}</td>
+                      <td className="px-4 py-2.5 text-right font-mono whitespace-nowrap">{fmtPct(item.retail_pct)}</td>
+                      <td className="px-4 py-2.5 text-right font-mono whitespace-nowrap">
+                        {item.sid != null ? fmtNumber(item.sid) : "—"}
+                      </td>
+                      <td className="px-4 py-2.5 text-right font-mono whitespace-nowrap">
+                        {fmtMarketCapB(item.market_cap_b)}
+                      </td>
                       <td className="px-4 py-2.5 text-right font-mono">{fmtNumber(item.holder_count)}</td>
                       <td className="px-4 py-2.5 text-right font-mono">{fmtPct(item.controlling_pct)}</td>
                       <td className="px-4 py-2.5 text-right font-mono">{fmtPct(item.public_pct)}</td>
@@ -681,11 +821,23 @@ export default function GroupDashboard() {
             </div>
           ) : null}
           <div className="p-4 border-t border-[var(--md-sys-color-outline-variant)]/60">
-            <DataNote tone="warning">
+            <DataNote tone={detail?.data_quality.ct_baseline ? "info" : "warning"}>
               <ul className="list-disc pl-4 space-y-1">
-                <li>Market cap per emiten belum tersedia, sehingga urutan memakai MTD.</li>
-                <li>Transaksi T5 dan G/L group belum tersedia.</li>
-                <li>Grup yang dipetakan masih 12 preset, bukan 29 grup.</li>
+                <li>
+                  {detail?.data_quality.market_cap
+                    ? "Market cap dihitung dari baseline CT atau harga terakhir x listed shares IDX."
+                    : "Market cap per emiten belum tersedia, sehingga urutan memakai MTD."}
+                </li>
+                <li>
+                  {detail?.data_quality.t5_transactions
+                    ? "Transaksi T5 berasal dari baseline CT (quarantined), bukan data sinyal."
+                    : "Transaksi T5 belum tersedia untuk emiten di grup ini."}
+                </li>
+                <li>
+                  {groupsData.coverage.ct_baseline
+                    ? `Grup yang dipetakan: ${groupsData.coverage.mapped_groups} grup baseline CT.`
+                    : `Grup yang dipetakan: ${groupsData.coverage.mapped_groups} preset.`}
+                </li>
               </ul>
             </DataNote>
           </div>
@@ -693,6 +845,21 @@ export default function GroupDashboard() {
       ) : null}
     </div>
   );
+}
+
+function fmtMarketCapB(value: number | null | undefined): string {
+  if (value == null || Number.isNaN(value)) return "—";
+  if (value >= 1_000) return `Rp ${(value / 1_000).toFixed(2)} T`;
+  return `Rp ${fmtNumber(value, 0)} M`;
+}
+
+function fmtLot(value: number | null | undefined): string {
+  if (value == null || Number.isNaN(value)) return "—";
+  const abs = Math.abs(value);
+  const sign = value < 0 ? "-" : "";
+  if (abs >= 1_000_000) return `${sign}${(abs / 1_000_000).toFixed(1)} jt`;
+  if (abs >= 1_000) return `${sign}${(abs / 1_000).toFixed(0)}k`;
+  return `${sign}${fmtNumber(abs)}`;
 }
 
 function pctClass(value: number | null | undefined): string {
