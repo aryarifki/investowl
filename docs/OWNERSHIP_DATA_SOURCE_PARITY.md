@@ -86,3 +86,32 @@ membership require new independently authorized source data and ingestion.
 is therefore field-family migration with explicit provenance and coverage
 gates, while retaining the reference surface for parity checks and showing
 unavailable where no independent replacement is present.
+
+## Clarification from `SMtracker/next-build` review (25 Oct 2026)
+
+The `next-build` folder documents the legacy product's dataset, its behavior,
+and a **proposed target architecture**. It does not document source KSEI/IDX
+endpoints that return monthly holder, investor T5, SID, or conglomerate data:
+
+- `next-build/08-api-reference.md` explicitly says its six documented
+  endpoints are legacy auth/quota endpoints and that the legacy product has no
+  data API; `next-build/api/openapi.yaml` says the same.
+- `next-build/06-model-data.md`, `data/schema.json`, and `data/samples/` describe
+  the legacy `db.json`/`aux.json` dataset shape and snapshot, not a source API
+  or a reproducible SMtracker ingestion contract.
+- `next-build/00-konteks-ekosistem.md` labels `/api/bandar/shareholders/...`
+  as existing **InvestOwl read endpoints** that can be reused. These serve
+  already stored data; they are not KSEI/IDX acquisition endpoints. Its
+  `/api/ownership/...` paths are explicitly proposed contracts.
+- The same context document says KSEI/IDX/disclosure and licensed sources are
+  intended inputs to SMtracker, and marks periodized ownership, investor
+  identity, T5 and related schemas as work to add/backfill in a future phase.
+- `next-build/12-bukti-dan-metode.md` states that the snapshot figures have not
+  been audited against primary KSEI/IDX sources.
+
+Thus the folder is valuable and detailed for **what to calculate, display, and
+validate against**. It is not evidence that the source endpoints exist or that
+the data acquisition has already been implemented in SMtracker. My earlier
+coverage conclusions are about the checked-in SMtracker ingestion code and
+connected database; the target architecture in `next-build` points to the
+intended future path, not current source availability.
