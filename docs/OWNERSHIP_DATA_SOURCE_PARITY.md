@@ -115,3 +115,38 @@ the data acquisition has already been implemented in SMtracker. My earlier
 coverage conclusions are about the checked-in SMtracker ingestion code and
 connected database; the target architecture in `next-build` points to the
 intended future path, not current source availability.
+
+## SMtracker acquisition-code audit (25 Oct 2026)
+
+I also traced the actual acquisition functions and table writes in the
+SMtracker repository (read-only; no ingestion job was run):
+
+| Feature/data | Implemented source path | What it actually provides | Parity result |
+|---|---|---|---|
+| Daily prices / IDX trading summary | `src/idx_bandarmology/idx_api.py`: `GetStockSummary`; `backfill_daily.py` and `backfill_monthly.py` call the IDX daily pipeline | Daily trading rows and a current listed/tradeable-shares snapshot written by `storage.py` | Suitable for prices/current shares and market-cap calculations, subject to coverage/freshness. Not historical monthly holder counts. |
+| Issuer shareholders and board | `GetCompanyProfilesDetail` via `ingest_company_details()` / `ingest_all_company_details()`; writes `company_shareholders` and `company_board` | IDX company-profile fields (`Nama`, `Persentase`, `Pengendali`) and board names | Real independent issuer-profile input, but no period key or holder share count. It cannot produce a two-month KSEI holder delta by itself. |
+| Financial statements/ratios and corporate actions | `GetApiDataPaginated` in `ingest_financial_ratios()`; `GetIssuedHistory` in `ingest_corporate_actions()` | Quarterly ratios and corporate-action/listing history | Useful supporting context/adjustments; neither returns named ownership positions. |
+| Broker flow/activity | `broker_api.py` plus daily/monthly backfill; authenticated broker-level data | Broker code/type flow and aggregates | Not an investor identity or investor-level T5 feed. The monthly backfill description confirms its two stages are IDX daily aggregates and Stockbit detail, not named beneficial-owner transactions. |
+| Monthly beneficial-owner holdings / investor portfolio | No matching acquisition function, source endpoint, or SMtracker storage table found in the checked-in pipeline | The snapshot shape is documented in `next-build`, but no reproducible source-ingest path found | Not implemented/validated in SMtracker as inspected. |
+| Monthly SID history | `monthly_ownership_metrics` is referenced in InvestOwl models/services, but is absent from SMtracker `storage.py` DDL and no SMtracker writer was found | Database has only 25 rows for 15 tickers; provenance/job is not established | A target schema/idea exists, but broad independently sourced history is not demonstrated. |
+| T5 investor transactions | No named-investor transaction endpoint/writer found. The legacy `T5_DATA` is a dataset artifact; broker data is a different grain | CT snapshot contains 2,025 rows for 195 tickers, but these are quarantined baseline rows, not proof of independent acquisition | Not implemented/validated by the inspected SMtracker ingestion. |
+| Conglomerate/group map | No group-membership ingestion found. `master_emiten.conglomerate_group` exists in the storage code, but the connected table has only 5 rows; baseline has 29 groups/168 members | A partial schema/metadata field is not a sourced and audited map | Cannot claim 29-group validated coverage from current evidence. |
+
+### Audit limits and interpretation
+
+This is a repository/database audit, not a claim that no third-party or
+separately deployed feed exists. In particular, the docs contain a legacy
+snapshot and an intended target architecture; neither proves that those data
+are currently ingested independently. For each alleged additional source,
+verification needs a concrete source URL/API or licensed file, the SMtracker
+fetch/parse/write function, table lineage (`source`, period/as-of, ingest run),
+and a repeatable coverage/quality check. Without those, classify it as
+**documented target or unverified dataset**, not validated production source.
+
+The acquisition verdict therefore remains: SMtracker already has actionable
+independent inputs for price, shares, issuer-profile holders, board,
+fundamentals, and corporate actions. The specific feeds needed for monthly
+beneficial ownership, named investor portfolios/T5, broad monthly SID history,
+and validated 29-group mapping were not found in the inspected checked-in
+code or proven by the connected database. No signal pipeline or product data
+path was changed during this audit.
