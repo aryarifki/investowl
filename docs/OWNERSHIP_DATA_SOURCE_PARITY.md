@@ -45,3 +45,44 @@ UI and behavior can be parity-tested, but **100% independent-data parity is not
 currently established**. Preserve the CT-backed feature surface and mark
 individual fields unavailable if/when the reference is removed before a
 validated replacement exists.
+
+## Database coverage observed (25 Oct 2026)
+
+Read-only counts from the connected InvestOwl PostgreSQL database:
+
+| Table/source | Observed coverage | Interpretation |
+|---|---:|---|
+| `prices` | 946,905 rows; 982 tickers; latest date 23 Oct 2026 | Strong independent daily-price coverage. |
+| `company_shares` | 963 tickers; latest `as_of` 23 Oct 2026 | Good current shares snapshot; does not itself preserve per-ticker share history. |
+| `company_shareholders` | 8,844 rows; 962 tickers | Independent IDX company-profile snapshot. Not periodized, so not interchangeable with monthly KSEI holder lots. |
+| `monthly_ownership_metrics` | 25 rows; 15 tickers; periods 31 Aug 2024–30 Sep 2026 | Sparse; each ticker has only one or two rows. It cannot support market-wide monthly SID/composition parity. |
+| `broker_activity` | 1,987,985 rows; 882 tickers; latest date 23 Oct 2026 | Broker-level activity; not a named investor transaction tape. |
+| `ct_baseline.sid_history` | 4,788 rows; 959 tickers; May–Sep 2026 | Five-month parity history is currently from the isolated reference snapshot, not the independent feed. |
+| `ct_baseline.t5_transactions` | 2,025 rows; 195 tickers; 252 investor names; months 9–10 | CT baseline coverage only. The rows have no full transaction date column, and remain isolated reference data. |
+| `ct_baseline.groups` / members | 29 groups / 168 memberships | CT mapping only; no independent mapping table found. |
+
+The SMtracker storage schema defines `company_shareholders` and
+`company_shares`, and `idx_api.py` populates them from IDX. The checked-in
+SMtracker storage code does **not** define `monthly_ownership_metrics` or
+`stock_volume_price_nodes`; those tables exist in the connected database and
+are written/read by InvestOwl-side services. Treat their upstream provenance
+as unverified until a documented source/job and reproducible build are
+identified. In particular, never infer that a table is independently
+acquired merely because it is in the shared database.
+
+## Feasibility decision
+
+Yes, a staged move is feasible for data that SMtracker/IDX already acquires:
+current prices, shares, issuer profile holders, board, and fundamentals can be
+validated and served from the independent tables. Some fields can also be
+calculated from those inputs (for example, market cap = current close × current
+listed shares), with freshness and null handling.
+
+No, the full CT Explorer data surface cannot currently be rebuilt from the
+observed SMtracker feeds alone. Periodized beneficial-owner rows, identity-level
+investor holdings/T5, broad monthly SID/composition history, and verified group
+membership require new independently authorized source data and ingestion.
+`broker_activity` cannot serve as a proxy for T5 investors. The safe approach
+is therefore field-family migration with explicit provenance and coverage
+gates, while retaining the reference surface for parity checks and showing
+unavailable where no independent replacement is present.
