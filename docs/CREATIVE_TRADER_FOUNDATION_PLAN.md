@@ -78,8 +78,11 @@ cd /root/investowl/backend
 ## Remaining work
 
 1. **Independent data path**
-   - Inventory each CT baseline field and map it to an independently acquired
-     SMtracker/IDX/KSEI source, with provenance, update cadence, and coverage.
+   - The field-by-field source inventory and migration gates are documented in
+     [`OWNERSHIP_DATA_SOURCE_PARITY.md`](./OWNERSHIP_DATA_SOURCE_PARITY.md).
+   - Current price, shares, and issuer-profile fields have IDX acquisition
+     paths; equivalent monthly beneficial-owner lots, investor-level T5, full
+     SID/composition history, and conglomerate memberships remain gaps.
    - Implement replacements incrementally only when the independent source is
      available and rights permit its use; keep unavailable fields explicitly
      unavailable rather than fabricating values.
