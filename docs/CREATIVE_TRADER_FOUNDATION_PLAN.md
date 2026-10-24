@@ -1,6 +1,6 @@
 # Creative Trader parity foundation
 
-Status: in progress, 2026-10-24.
+Status: CT ownership and Explorer parity implemented; independent data-path migration remains in progress (2026-10-24).
 
 ## Goal
 
@@ -62,32 +62,40 @@ cd /root/investowl/backend
 - Group UI for 29 groups, market-cap columns, CT ownership columns, and T5.
 - `company_shares` reference table and IDX shares backfill; used only for market
   cap, never for signals.
-- Explorer can deep-link to a ticker or investor.
+- CT investor search/detail, portfolio valuation, peak-capital G/L, and
+  cross-stock T5 transactions.
+- CT Explorer is the default at `/explorer`; the legacy snapshot screener is
+  preserved at `/explorer?source=snapshot`.
+- Explorer supports Kepemilikan, Transaksi, and Advanced categories in
+  By Stocks and By Investors modes, with CT conditions, filters, sort,
+  pagination, CSV, active filter pills, and ticker/investor deep links.
+- CT Explorer labels, table columns/order, chips, period labels, default
+  ordering, and current baseline counts have been checked against the running
+  Creative Trader behavior.
+- Ownership tabs and selected-investor state are URL-driven for reliable deep
+  links.
 
-## Remaining parity work
+## Remaining work
 
-1. **By Investor**
-   - CT holdings table using `sl_mei`/`sl_jun`, status `new`/`out`, value, change.
-   - Portfolio total value using `sl_jun × meta.price`.
-   - Buy/Sell/Net value and counts from `sl_jun − sl_mei`.
-   - Peak-capital G/L for the current T5 month.
-   - Cross-stock T5 table sorted by date descending, then ticker.
-   - Autocomplete from CT investor index including the names missing from it.
-2. **Explorer**
-   - Categories: Kepemilikan, Transaksi, Advanced.
-   - Modes: By Stocks, By Investors.
-   - Ownership delta aggregation and SID conditions.
-   - Transaction aggregation over all T5 rows.
-   - 18 advanced conditions (14 stock, 4 investor), including market-cap,
-     retail, portfolio, and 3-month trend buckets.
-   - Server-side sort, pagination, CSV, and active-filter chips.
-3. **UI parity**
-   - Match CT tab naming, column order, labels, badges, and period labels.
-   - Keep InvestOwl design-system components rather than copying static HTML.
-4. **Independent data path**
-   - Replace CT-only inputs with SMtracker/IDX ingestion as equivalent data
-     becomes available.
-   - Keep CT baseline as a quarantined parity reference until then.
+1. **Independent data path**
+   - Inventory each CT baseline field and map it to an independently acquired
+     SMtracker/IDX/KSEI source, with provenance, update cadence, and coverage.
+   - Implement replacements incrementally only when the independent source is
+     available and rights permit its use; keep unavailable fields explicitly
+     unavailable rather than fabricating values.
+   - Keep `ct_baseline` read-only and quarantined as a parity reference. It is
+     not an input to signal generation.
+2. **Coverage gaps and operationalization**
+   - Expand T5 and monthly ownership coverage where lawful independent feeds
+     exist; retain explicit data-quality flags for gaps.
+   - Add focused regression tests for CT sort keys and continue periodic
+     browser/API parity checks when the baseline or UI changes.
+   - Document manual post-market-close ingestion and validation steps; do not
+     schedule `run_daily.sh` in cron.
+
+The feature/code/UI parity scope above is considered implemented, subject to
+ongoing regression verification. Exact parity is bounded by the imported
+baseline's coverage and the behavior of the current CT reference snapshot.
 
 ## Verification
 

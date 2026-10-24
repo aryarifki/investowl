@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Icon } from "@iconify/react";
 
@@ -40,10 +40,9 @@ export default function OwnershipDashboard() {
   const searchParams = useSearchParams();
   const router = useRouter();
   const tabParam = searchParams.get("tab");
-  const [activeTab, setActiveTab] = useState<TabId>(isTabId(tabParam) ? tabParam : "saham");
+  const activeTab: TabId = isTabId(tabParam) ? tabParam : "saham";
 
   const handleTabChange = (id: TabId) => {
-    setActiveTab(id);
     const params = new URLSearchParams(window.location.search);
     params.set("tab", id);
     router.replace(`/ownership?${params.toString()}`, { scroll: false });

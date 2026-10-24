@@ -1,6 +1,7 @@
 """Contract tests for the Ownership / Group / Explorer read layer."""
 from __future__ import annotations
 
+import pytest
 from fastapi.testclient import TestClient
 
 from main import app
@@ -243,3 +244,311 @@ def test_explorer_unknown_sort_returns_400():
         params={"mode": "investors", "sort": "not_a_column"},
     )
     assert resp.status_code == 400
+
+
+def test_ct_investor_search_includes_names_missing_from_index():
+    resp = client.get(
+        "/api/v1/ownership/investors/ct",
+        params={"q": "Uob Kay Hian", "limit": 10},
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["source"] == "ct_baseline"
+    names = {row["name"]: row for row in data["results"]}
+    assert "Uob Kay Hian Pte Ltd" in names
+    missing = names.get("Uob Kay Hian Private Limited")
+    assert missing is not None
+    assert missing["in_index"] is False
+
+
+def test_ct_investor_detail_peak_capital_gl_and_cross_stock_t5():
+    resp = client.get(
+        "/api/v1/ownership/investors/ct/detail",
+        params={"name": "Bakrie Kalila Investment"},
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["name"] == "Bakrie Kalila Investment"
+    assert data["lf_label"] == "Local Corporate"
+    assert data["summary"]["ticker_count"] == 1
+    assert data["summary"]["gl_rp_m"] == pytest.approx(-729.1853, abs=0.01)
+    assert data["summary"]["gl_pct"] == pytest.approx(-14.8203, abs=0.01)
+    assert data["holdings"][0]["ticker"] == "ENRG"
+    assert data["holdings"][0]["status"] == "both"
+    assert data["transactions"]
+    assert data["transactions"][0]["ticker"] == "ENRG"
+    assert data["data_quality"]["periodized_holdings"] is True
+    assert data["data_quality"]["t5_transactions"] is True
+    assert data["data_quality"]["gl"] is True
+
+
+def test_ct_investor_detail_unknown_returns_404():
+    resp = client.get(
+        "/api/v1/ownership/investors/ct/detail",
+        params={"name": "Investor Tidak Ada"},
+    )
+    assert resp.status_code == 404
+
+
+def test_ct_explorer_default_combination_and_advanced_counts():
+    default = client.get(
+        "/api/v1/ownership/explorer/ct",
+        params={
+            "mode": "stocks",
+            "category": "kepemilikan",
+            "condition": "bertambah",
+            "ranges": ">10",
+            "mktcap_tier": "big",
+        },
+    )
+    assert default.status_code == 200
+    assert default.json()["total"] == 0
+
+    retail = client.get(
+        "/api/v1/ownership/explorer/ct",
+        params={
+            "mode": "stocks",
+            "category": "advanced",
+            "condition": "retailRendah",
+            "retail_ranges": "<1,1-3,3-5",
+            "limit": 200,
+        },
+    )
+    assert retail.status_code == 200
+    retail_data = retail.json()
+    assert retail_data["total"] == 264
+    assert "ABDA" in {row["ticker"] for row in retail_data["results"]}
+
+    investors = client.get(
+        "/api/v1/ownership/explorer/ct",
+        params={
+            "mode": "investors",
+            "category": "advanced",
+            "condition": "investorAktif",
+            "limit": 200,
+        },
+    )
+    assert investors.status_code == 200
+    investor_data = investors.json()
+    assert investor_data["total"] == 61
+    assert all(row["count"] >= 5 for row in investor_data["results"])
+
+    nambah = client.get(
+        "/api/v1/ownership/explorer/ct",
+        params={
+            "mode": "investors",
+            "category": "advanced",
+            "condition": "investorNambah",
+            "investor_origin": "Local",
+            "investor_types": "ID,CP,IB,OTHER",
+            "limit": 200,
+        },
+    )
+    assert nambah.status_code == 200
+    assert nambah.json()["total"] == 66
+    assert any(row["name"] == "Bakrie Kalila Investment" for row in nambah.json()["results"])
+
+    for condition, expected in (("portofolioNaik", 639), ("portofolioTurun", 2436)):
+        portfolio = client.get(
+            "/api/v1/ownership/explorer/ct",
+            params={
+                "mode": "investors",
+                "category": "advanced",
+                "condition": condition,
+                "investor_origin": "Local",
+                "investor_types": "ID,CP,IB,OTHER",
+                "portfolio_ranges": "<3,3-10,>10",
+                "limit": 200,
+            },
+        )
+        assert portfolio.status_code == 200
+        assert portfolio.json()["total"] == expected
+
+
+def test_ct_explorer_sort_keys():
+    # sid_value / sid_amount / sid_pct need the SID stock view.
+    sid_params = {
+        "mode": "stocks",
+        "category": "kepemilikan",
+        "condition": "sidNaik",
+        "ranges": ">10,3-10,1-3,<1",
+        "mktcap_tier": "big",
+        "limit": 50,
+    }
+
+    sid_value = client.get(
+        "/api/v1/ownership/explorer/ct",
+        params={**sid_params, "sort": "sid_value", "order": "desc"},
+    )
+    assert sid_value.status_code == 200
+    sid_value_rows = sid_value.json()["results"]
+    assert sid_value_rows
+    sid_values = [row["sid"] for row in sid_value_rows]
+    assert sid_values == sorted(sid_values, reverse=True)
+
+    sid_amount = client.get(
+        "/api/v1/ownership/explorer/ct",
+        params={**sid_params, "sort": "sid_amount", "order": "desc"},
+    )
+    assert sid_amount.status_code == 200
+    sid_amount_rows = sid_amount.json()["results"]
+    assert sid_amount_rows
+    sid_amounts = [abs(row["sid_change"]) for row in sid_amount_rows]
+    assert sid_amounts == sorted(sid_amounts, reverse=True)
+
+    sid_pct = client.get(
+        "/api/v1/ownership/explorer/ct",
+        params={**sid_params, "sort": "sid_pct", "order": "desc"},
+    )
+    assert sid_pct.status_code == 200
+    sid_pct_rows = sid_pct.json()["results"]
+    assert sid_pct_rows
+    sid_pcts = [abs(row["net_pct"]) for row in sid_pct_rows]
+    assert sid_pcts == sorted(sid_pcts, reverse=True)
+
+    # sid_change is the SID trend column of the advanced stock view.
+    sid_change = client.get(
+        "/api/v1/ownership/explorer/ct",
+        params={
+            "mode": "stocks",
+            "category": "advanced",
+            "condition": "sid3Naik",
+            "mktcap_tier": "big",
+            "sort": "sid_change",
+            "order": "desc",
+            "limit": 50,
+        },
+    )
+    assert sid_change.status_code == 200
+    sid_change_rows = sid_change.json()["results"]
+    assert sid_change_rows
+    sid_changes = [abs(row["sid_change"]) for row in sid_change_rows]
+    assert sid_changes == sorted(sid_changes, reverse=True)
+
+    # latest is the retail percentage column of retailRendah.
+    latest = client.get(
+        "/api/v1/ownership/explorer/ct",
+        params={
+            "mode": "stocks",
+            "category": "advanced",
+            "condition": "retailRendah",
+            "sort": "latest",
+            "order": "desc",
+            "limit": 50,
+        },
+    )
+    assert latest.status_code == 200
+    latest_rows = latest.json()["results"]
+    assert latest_rows
+    latest_values = [row["latest"] for row in latest_rows]
+    assert latest_values == sorted(latest_values, reverse=True)
+
+    # abs_value is the aggregate absolute T5 value of active investors.
+    abs_value = client.get(
+        "/api/v1/ownership/explorer/ct",
+        params={
+            "mode": "investors",
+            "category": "advanced",
+            "condition": "investorAktif",
+            "investor_origin": "Local",
+            "investor_types": "ID,CP,IB,OTHER",
+            "sort": "abs_value",
+            "order": "desc",
+            "limit": 50,
+        },
+    )
+    assert abs_value.status_code == 200
+    abs_value_rows = abs_value.json()["results"]
+    assert abs_value_rows
+    abs_values = [row["abs_value_m"] for row in abs_value_rows]
+    assert abs_values == sorted(abs_values, reverse=True)
+
+
+def test_ct_explorer_investor_ownership_and_types():
+    resp = client.get(
+        "/api/v1/ownership/explorer/ct",
+        params={
+            "mode": "investors",
+            "category": "kepemilikan",
+            "condition": "bertambah",
+            "ranges": ">10,5-10,1-5,<1",
+            "investor_origin": "Local",
+            "investor_types": "ID,CP,IB,OTHER",
+            "limit": 200,
+        },
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["total"] == 387
+    assert all(row["matches"] for row in data["results"])
+    assert all(row["match_count"] == len(row["matches"]) for row in data["results"])
+
+    foreign = client.get(
+        "/api/v1/ownership/explorer/ct",
+        params={
+            "mode": "investors",
+            "category": "kepemilikan",
+            "condition": "bertambah",
+            "ranges": ">10,5-10,1-5,<1",
+            "investor_origin": "Foreign",
+            "investor_types": "CP,IB,ID,MF,OTHER",
+            "limit": 200,
+        },
+    )
+    assert foreign.status_code == 200
+    assert foreign.json()["results"]
+
+
+def test_ct_explorer_sort_pagination_and_validation():
+    # Keep the contract test independent of Redis-backed per-IP limits shared
+    # with other local/test-client traffic.
+    test_ip = "198.51.100.42"
+    first = client.get(
+        "/api/v1/ownership/explorer/ct",
+        params={
+            "mode": "stocks",
+            "category": "kepemilikan",
+            "condition": "sidNaik",
+            "ranges": ">10,3-10,1-3,<1",
+            "mktcap_tier": "big",
+            "sort": "ticker",
+            "order": "asc",
+            "limit": 2,
+            "offset": 0,
+        },
+        headers={"x-forwarded-for": test_ip},
+    )
+    second = client.get(
+        "/api/v1/ownership/explorer/ct",
+        params={
+            "mode": "stocks",
+            "category": "kepemilikan",
+            "condition": "sidNaik",
+            "ranges": ">10,3-10,1-3,<1",
+            "mktcap_tier": "big",
+            "sort": "ticker",
+            "order": "asc",
+            "limit": 2,
+            "offset": 2,
+        },
+        headers={"x-forwarded-for": test_ip},
+    )
+    assert first.status_code == 200
+    assert second.status_code == 200
+    first_tickers = {row["ticker"] for row in first.json()["results"]}
+    second_tickers = {row["ticker"] for row in second.json()["results"]}
+    assert first_tickers.isdisjoint(second_tickers)
+
+    bad_condition = client.get(
+        "/api/v1/ownership/explorer/ct",
+        params={"mode": "stocks", "category": "kepemilikan", "condition": "tidak_ada"},
+        headers={"x-forwarded-for": test_ip},
+    )
+    assert bad_condition.status_code == 400
+
+    bad_sort = client.get(
+        "/api/v1/ownership/explorer/ct",
+        params={"mode": "stocks", "category": "kepemilikan", "condition": "bertambah", "sort": "not_a_column"},
+        headers={"x-forwarded-for": test_ip},
+    )
+    assert bad_sort.status_code == 400

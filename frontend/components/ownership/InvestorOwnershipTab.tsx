@@ -1,7 +1,8 @@
 "use client";
 
 import React, { useDeferredValue, useMemo, useState } from "react";
-import { useSearchParams } from "next/navigation";
+import Link from "next/link";
+import { useRouter, useSearchParams } from "next/navigation";
 import useSWR from "swr";
 import { Icon } from "@iconify/react";
 
@@ -15,68 +16,98 @@ import {
   SectionTitle,
   StatCard,
 } from "@/components/research/ui";
-import {
-  categoryLabel,
-  fmtDate,
-  fmtPct,
-  fmtRupiah,
-  fmtSignedPct,
-  toneFor,
-} from "@/components/research/format";
+import { fmtDate, fmtPct, fmtSignedPct, toneFor } from "@/components/research/format";
 
 interface InvestorSearchItem {
   name: string;
+  lf: string;
+  lf_label: string;
   ticker_count: number;
   total_pct: number;
-  max_pct: number;
-  controlling_count: number;
+  total: number | null;
+  in_index: boolean;
 }
 
 interface InvestorSearchResponse {
   query: string;
   count: number;
+  total_matches: number;
   results: InvestorSearchItem[];
+  source: string;
+  data_quality: {
+    ct_baseline: boolean;
+    includes_names_missing_from_index: boolean;
+    notes: string[];
+  };
 }
 
 interface InvestorHolding {
   ticker: string;
+  issuer: string;
+  lf: string;
+  sl_mei: number | null;
+  pct_mei: number | null;
+  sl_jun: number | null;
+  pct_jun: number | null;
+  status: "new" | "out" | "both";
+  price: number | null;
+  market_cap_b: number | null;
+  value_m: number | null;
+  delta_lot: number | null;
+  delta_pct: number | null;
+  is_treasury: boolean;
+}
+
+interface InvestorTransaction {
+  ticker: string;
+  date: string;
+  broker: string;
   name: string;
-  sector: string;
-  pct: number;
-  is_controlling: boolean;
-  category: string;
-  price: {
-    date: string | null;
-    close: number;
-    change_1d_pct: number | null;
-    mtd_pct: number | null;
-  } | null;
-  monthly: {
-    period_label: string;
-    total_sid: number;
-    retail_pct: number;
-    foreign_named_pct: number;
-    foreign_hidden_pct: number;
-    local_non_retail_pct: number;
-  } | null;
+  action: string;
+  change_lot: number | null;
+  value_m: number | null;
+  lot_after: number | null;
+  pct_juli: number | null;
 }
 
 interface InvestorDetail {
   name: string;
+  lf: string;
+  lf_label: string;
   summary: {
     ticker_count: number;
-    total_pct: number;
-    max_pct: number;
-    controlling_count: number;
-    substantial_count: number;
-    public_count: number;
-    sectors: string[];
+    total_value_m: number | null;
+    gl_rp_m: number | null;
+    gl_pct: number | null;
+    buy_value_m: number;
+    buy_count: number;
+    sell_value_m: number;
+    sell_count: number;
+    net_value_m: number;
+    peak_basis_m: number | null;
+  };
+  period: {
+    last_update_date: string | null;
+    month_prev: string;
+    month_curr: string;
+    gl_month: string;
   };
   holdings: InvestorHolding[];
+  transactions: InvestorTransaction[];
+  t5_summary: {
+    count: number;
+    buy_count?: number;
+    sell_count?: number;
+    buy_value_m?: number;
+    sell_value_m?: number;
+    net_value_m?: number;
+  };
   data_quality: {
     periodized_holdings: boolean;
     t5_transactions: boolean;
     gl: boolean;
+    market_cap: boolean;
+    ct_baseline: boolean;
     notes: string[];
   };
 }
@@ -96,35 +127,87 @@ const fetcher = async (url: string) => {
   return response.json();
 };
 
+function fmtLot(value: number | null | undefined): string {
+  if (value === null || value === undefined || Number.isNaN(value)) return "—";
+  const v = Math.round(value / 100 / 1000);
+  return `${v.toLocaleString("id-ID")}k`;
+}
+
+function fmtLotT5(value: number | null | undefined): string {
+  if (value === null || value === undefined || Number.isNaN(value)) return "—";
+  return `${Math.round(value / 1000).toLocaleString("id-ID")}k`;
+}
+
+function fmtRpM(valueM: number | null | undefined, withSign = false): string {
+  if (valueM === null || valueM === undefined || Number.isNaN(valueM)) return "—";
+  const sign = valueM < 0 ? "-" : withSign ? "+" : "";
+  const abs = Math.abs(valueM);
+  let value = abs;
+  let unit = "M";
+  if (abs >= 1000) {
+    value = abs / 1000;
+    unit = "T";
+  }
+  const decimals = value >= 100 ? 0 : value >= 10 ? 1 : 2;
+  return `${sign}Rp ${value.toFixed(decimals)} ${unit}`;
+}
+
+function fmtValueM(value: number | null | undefined): string {
+  if (value === null || value === undefined || Number.isNaN(value)) return "—";
+  return value.toLocaleString("id-ID", { maximumFractionDigits: 2 });
+}
+
+function fmtDelta(row: InvestorHolding): React.ReactNode {
+  if (row.status === "new") return <Badge tone="up">NEW</Badge>;
+  if (row.status === "out") return <Badge tone="down">OUT</Badge>;
+  if (row.sl_mei === null || row.sl_jun === null) return "—";
+  const diff = row.sl_jun - row.sl_mei;
+  if (diff === 0) return <span className="text-[var(--md-sys-color-on-surface-variant)]">—</span>;
+  const value = Math.round(diff / 100 / 1000);
+  return (
+    <span
+      className={
+        diff > 0
+          ? "text-emerald-600 dark:text-emerald-400"
+          : "text-rose-600 dark:text-rose-400"
+      }
+    >
+      {diff > 0 ? "+" : ""}
+      {value.toLocaleString("id-ID")}k
+    </span>
+  );
+}
+
 export default function InvestorOwnershipTab() {
+  const router = useRouter();
   const searchParams = useSearchParams();
   const nameParam = searchParams.get("name")?.trim() ?? "";
   const [query, setQuery] = useState("");
-  const [selectedName, setSelectedName] = useState<string | null>(nameParam || null);
   const deferredQuery = useDeferredValue(query.trim());
 
   const { data: search, isLoading: searchLoading } = useSWR<InvestorSearchResponse>(
-    `/api/v1/ownership/investors?q=${encodeURIComponent(deferredQuery)}&limit=15`,
+    `/api/v1/ownership/investors/ct?q=${encodeURIComponent(deferredQuery)}&limit=15`,
     fetcher
   );
 
-  const effectiveName = selectedName || search?.results[0]?.name || "";
+  const effectiveName = nameParam;
   const { data: detail, error, isLoading } = useSWR<InvestorDetail>(
     effectiveName
-      ? `/api/v1/ownership/investors/detail?name=${encodeURIComponent(effectiveName)}`
+      ? `/api/v1/ownership/investors/ct/detail?name=${encodeURIComponent(effectiveName)}`
       : null,
     fetcher
   );
 
-  const sectors = useMemo(() => detail?.summary.sectors ?? [], [detail]);
+  const tone = toneFor(detail?.summary.gl_rp_m);
+  const suggestions = useMemo(() => search?.results ?? [], [search]);
 
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-[310px_minmax(0,1fr)] gap-4">
+    <div className="grid grid-cols-1 lg:grid-cols-[320px_minmax(0,1fr)] gap-4">
       <Card className="p-4 h-fit lg:sticky lg:top-20">
         <SectionTitle
           icon="ph:users-three-duotone"
-          title="Investor"
-          subtitle="Kepemilikan tercatat di snapshot"
+          title="By Investor"
+          subtitle="Snapshot Creative Trader · 5.262 investor"
         />
         <div className="relative mt-3">
           <Icon
@@ -134,29 +217,36 @@ export default function InvestorOwnershipTab() {
           />
           <input
             value={query}
-            onChange={(event) => {
-              setQuery(event.target.value);
-              setSelectedName(null);
-            }}
-            placeholder="Cari nama investor..."
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder="Ketik minimal 2 huruf..."
             aria-label="Cari investor"
             className="w-full rounded-xl border border-[var(--md-sys-color-outline-variant)] bg-[var(--md-sys-color-surface-container-high)] pl-9 pr-3 py-2.5 text-xs text-[var(--md-sys-color-on-surface)] placeholder:text-[var(--md-sys-color-on-surface-variant)] focus:outline-none focus:border-[var(--md-sys-color-primary)]"
           />
         </div>
 
-        <div className="mt-3 space-y-1.5 max-h-[520px] overflow-y-auto pr-1">
+        <div className="mt-2 flex items-center justify-between text-[9px] font-mono text-[var(--md-sys-color-on-surface-variant)]">
+          <span>{deferredQuery ? "Hasil pencarian" : "Investor teratas"}</span>
+          {search ? <span>{search.total_matches} nama</span> : null}
+        </div>
+
+        <div className="mt-2 space-y-1.5 max-h-[520px] overflow-y-auto pr-1">
           {searchLoading ? (
             <div className="py-6 text-center text-[10px] font-mono text-[var(--md-sys-color-on-surface-variant)] animate-pulse">
               Mencari investor...
             </div>
-          ) : search && search.results.length > 0 ? (
-            search.results.map((item) => {
+          ) : suggestions.length > 0 ? (
+            suggestions.map((item) => {
               const active = item.name === effectiveName;
               return (
                 <button
                   key={item.name}
                   type="button"
-                  onClick={() => setSelectedName(item.name)}
+                  onClick={() =>
+                    router.replace(
+                      `/ownership?tab=investor&name=${encodeURIComponent(item.name)}`,
+                      { scroll: false }
+                    )
+                  }
                   className={`w-full rounded-xl border px-3 py-2.5 text-left transition-all ${
                     active
                       ? "border-[var(--md-sys-color-primary)]/40 bg-[var(--md-sys-color-primary-container)]/60"
@@ -169,13 +259,7 @@ export default function InvestorOwnershipTab() {
                   <span className="mt-1 flex items-center gap-2 text-[9px] font-mono text-[var(--md-sys-color-on-surface-variant)]">
                     <span>{item.ticker_count} emiten</span>
                     <span className="opacity-40">•</span>
-                    <span>{fmtPct(item.total_pct)} total</span>
-                    {item.controlling_count > 0 ? (
-                      <>
-                        <span className="opacity-40">•</span>
-                        <span className="text-amber-600 dark:text-amber-400">pengendali</span>
-                      </>
-                    ) : null}
+                    <span>{item.lf_label || item.lf || "tipe tidak tersedia"}</span>
                   </span>
                 </button>
               );
@@ -188,9 +272,9 @@ export default function InvestorOwnershipTab() {
         </div>
 
         <div className="mt-3">
-          <DataNote tone="warning">
-            Daftar ini berasal dari snapshot pemegang saham. Investor kecil di bawah ambang
-            pencatatan bisa tidak muncul.
+          <DataNote>
+            Autocomplete menggabungkan indeks CT dan seluruh baris portofolio, sehingga nama
+            yang tidak masuk indeks tetap bisa ditemukan.
           </DataNote>
         </div>
       </Card>
@@ -205,53 +289,66 @@ export default function InvestorOwnershipTab() {
               <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
                 <div className="min-w-0">
                   <div className="flex items-center gap-2 flex-wrap">
-                    <Badge tone="primary">Investor</Badge>
-                    <Badge tone="warning">Snapshot</Badge>
+                    <Badge tone="primary">Creative Trader</Badge>
+                    <Badge>{detail.lf_label || detail.lf || "Tipe investor —"}</Badge>
+                    <Badge tone="neutral">{detail.holdings.length} saham</Badge>
                   </div>
                   <h2 className="mt-2 text-lg sm:text-2xl font-extrabold tracking-tight">
                     {detail.name}
                   </h2>
                   <p className="mt-0.5 text-[11px] text-[var(--md-sys-color-on-surface-variant)]">
-                    {detail.summary.ticker_count} emiten tercatat · {sectors.length} sektor
+                    Portofolio per {detail.period.month_curr} · harga {detail.period.last_update_date ?? "—"}
                   </p>
                 </div>
                 <div className="text-right shrink-0">
                   <div className="text-[9px] font-mono uppercase tracking-wider text-[var(--md-sys-color-on-surface-variant)]">
-                    Total porsi tercatat
+                    Total Nilai Portofolio
                   </div>
                   <div className="text-xl font-extrabold text-[var(--md-sys-color-primary)]">
-                    {fmtPct(detail.summary.total_pct)}
+                    {fmtRpM(detail.summary.total_value_m)}
                   </div>
                 </div>
               </div>
             </Card>
 
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
+            <div className="grid grid-cols-2 lg:grid-cols-5 gap-2.5">
               <StatCard
-                label="Jumlah emiten"
+                label={`G/L ${detail.period.gl_month}`}
+                value={fmtRpM(detail.summary.gl_rp_m, true)}
+                sub={
+                  detail.summary.gl_pct !== null
+                    ? `${fmtSignedPct(detail.summary.gl_pct)} · basis peak-capital`
+                    : "Tidak tersedia"
+                }
+                icon="ph:chart-line-up-duotone"
+                tone={tone}
+              />
+              <StatCard
+                label={`Buy ${detail.period.month_curr}`}
+                value={fmtRpM(detail.summary.buy_value_m)}
+                sub={`${detail.summary.buy_count} saham`}
+                icon="ph:trend-up-duotone"
+                tone="up"
+              />
+              <StatCard
+                label={`Sell ${detail.period.month_curr}`}
+                value={fmtRpM(detail.summary.sell_value_m)}
+                sub={`${detail.summary.sell_count} saham`}
+                icon="ph:trend-down-duotone"
+                tone="down"
+              />
+              <StatCard
+                label={`Net ${detail.period.month_curr}`}
+                value={fmtRpM(detail.summary.net_value_m, true)}
+                sub="Buy - Sell"
+                icon="ph:arrows-left-right-duotone"
+                tone={toneFor(detail.summary.net_value_m)}
+              />
+              <StatCard
+                label="Jumlah saham"
                 value={detail.summary.ticker_count}
-                sub="Emiten yang tercatat"
+                sub="Emiten tercatat >1%"
                 icon="ph:buildings-duotone"
-                tone="primary"
-              />
-              <StatCard
-                label="Porsi terbesar"
-                value={fmtPct(detail.summary.max_pct)}
-                sub="Satu emiten"
-                icon="ph:chart-pie-slice-duotone"
-              />
-              <StatCard
-                label="Saham pengendali"
-                value={detail.summary.controlling_count}
-                sub="Emiten dengan status pengendali"
-                icon="ph:crown-duotone"
-                tone={detail.summary.controlling_count > 0 ? "up" : "neutral"}
-              />
-              <StatCard
-                label="Substantial >5%"
-                value={detail.summary.substantial_count}
-                sub="Emiten dengan porsi >5%"
-                icon="ph:stack-duotone"
               />
             </div>
 
@@ -259,8 +356,8 @@ export default function InvestorOwnershipTab() {
               <div className="p-4 sm:p-5 border-b border-[var(--md-sys-color-outline-variant)]/60">
                 <SectionTitle
                   icon="ph:briefcase-duotone"
-                  title="Portofolio tercatat"
-                  subtitle="Snapshot saat ini · bukan portofolio lengkap"
+                  title="Portofolio Saham"
+                  subtitle={`${detail.period.month_prev} → ${detail.period.month_curr} · nilai memakai harga ${detail.period.last_update_date ?? "terakhir"}`}
                   action={<Badge>{detail.holdings.length} baris</Badge>}
                 />
               </div>
@@ -268,56 +365,64 @@ export default function InvestorOwnershipTab() {
                 <table className="w-full text-left text-[11px]">
                   <thead className="bg-[var(--md-sys-color-surface-container-high)]/70 text-[9px] font-mono uppercase tracking-wider text-[var(--md-sys-color-on-surface-variant)]">
                     <tr>
-                      <th className="px-4 py-2.5 font-bold">Emiten</th>
-                      <th className="px-4 py-2.5 font-bold">Sektor</th>
-                      <th className="px-4 py-2.5 font-bold text-right">Porsi</th>
-                      <th className="px-4 py-2.5 font-bold">Kategori</th>
-                      <th className="px-4 py-2.5 font-bold text-right">Harga</th>
-                      <th className="px-4 py-2.5 font-bold text-right">MTD</th>
-                      <th className="px-4 py-2.5 font-bold">KSEI</th>
+                      <th className="px-3 py-2.5 font-bold">#</th>
+                      <th className="px-3 py-2.5 font-bold">Kode / Emiten</th>
+                      <th className="px-3 py-2.5 font-bold text-right">(Lot) {detail.period.month_prev}</th>
+                      <th className="px-3 py-2.5 font-bold text-right">% {detail.period.month_prev}</th>
+                      <th className="px-3 py-2.5 font-bold text-right">(Lot) {detail.period.month_curr}</th>
+                      <th className="px-3 py-2.5 font-bold text-right">% {detail.period.month_curr}</th>
+                      <th className="px-3 py-2.5 font-bold text-right">Val (M)</th>
+                      <th className="px-3 py-2.5 font-bold text-right">Change</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[var(--md-sys-color-outline-variant)]/40">
-                    {detail.holdings.map((holding) => (
+                    {detail.holdings.map((row, index) => (
                       <tr
-                        key={holding.ticker}
-                        className="hover:bg-[var(--md-sys-color-surface-container-high)]/40"
+                        key={row.ticker}
+                        className={`hover:bg-[var(--md-sys-color-surface-container-high)]/40 ${
+                          row.status === "out" ? "opacity-55" : ""
+                        }`}
                       >
-                        <td className="px-4 py-2.5">
-                          <div className="font-mono font-bold text-[var(--md-sys-color-primary)]">
-                            {holding.ticker}
+                        <td className="px-3 py-2.5 font-mono text-[10px] text-[var(--md-sys-color-on-surface-variant)]">
+                          {index + 1}
+                        </td>
+                        <td className="px-3 py-2.5">
+                          <Link
+                            href={`/ownership?tab=saham&ticker=${encodeURIComponent(row.ticker)}`}
+                            className="font-mono font-bold text-[var(--md-sys-color-primary)] hover:underline"
+                          >
+                            {row.ticker}
+                          </Link>
+                          <div className="text-[10px] text-[var(--md-sys-color-on-surface-variant)] max-w-[260px] line-clamp-1">
+                            {row.issuer}
                           </div>
-                          <div className="text-[10px] text-[var(--md-sys-color-on-surface-variant)] max-w-[220px] line-clamp-1">
-                            {holding.name}
-                          </div>
+                          {row.is_treasury ? (
+                            <div className="mt-1">
+                              <Badge tone="warning">Treasury Stock</Badge>
+                            </div>
+                          ) : null}
                         </td>
-                        <td className="px-4 py-2.5 text-[10px] text-[var(--md-sys-color-on-surface-variant)]">
-                          {holding.sector}
+                        <td className="px-3 py-2.5 text-right font-mono">
+                          {row.status === "new" ? "—" : fmtLot(row.sl_mei)}
                         </td>
-                        <td className="px-4 py-2.5 text-right font-mono font-bold">
-                          {fmtPct(holding.pct, 3)}
+                        <td className="px-3 py-2.5 text-right font-mono">
+                          {row.status === "new" ? "—" : fmtPct(row.pct_mei)}
                         </td>
-                        <td className="px-4 py-2.5">
-                          <Badge tone={holding.category === "controlling" ? "warning" : "neutral"}>
-                            {categoryLabel(holding.category)}
-                          </Badge>
+                        <td className="px-3 py-2.5 text-right font-mono">
+                          {row.status === "out" ? (
+                            <Badge tone="down">OUT</Badge>
+                          ) : (
+                            fmtLot(row.sl_jun)
+                          )}
                         </td>
-                        <td className="px-4 py-2.5 text-right font-mono">
-                          {fmtRupiah(holding.price?.close)}
+                        <td className="px-3 py-2.5 text-right font-mono font-bold">
+                          {row.status === "out" ? "—" : fmtPct(row.pct_jun)}
                         </td>
-                        <td
-                          className={`px-4 py-2.5 text-right font-mono font-bold ${
-                            toneFor(holding.price?.mtd_pct) === "up"
-                              ? "text-emerald-600 dark:text-emerald-400"
-                              : toneFor(holding.price?.mtd_pct) === "down"
-                                ? "text-rose-600 dark:text-rose-400"
-                                : ""
-                          }`}
-                        >
-                          {fmtSignedPct(holding.price?.mtd_pct)}
+                        <td className="px-3 py-2.5 text-right font-mono">
+                          {row.status === "out" ? "—" : fmtValueM(row.value_m)}
                         </td>
-                        <td className="px-4 py-2.5 text-[9px] font-mono text-[var(--md-sys-color-on-surface-variant)]">
-                          {holding.monthly?.period_label ?? "—"}
+                        <td className="px-3 py-2.5 text-right font-mono font-bold">
+                          {fmtDelta(row)}
                         </td>
                       </tr>
                     ))}
@@ -326,32 +431,107 @@ export default function InvestorOwnershipTab() {
               </div>
               <div className="p-4 border-t border-[var(--md-sys-color-outline-variant)]/60">
                 <div className="flex flex-wrap items-center gap-2 text-[9px] font-mono text-[var(--md-sys-color-on-surface-variant)]">
-                  <span>Harga per {fmtDate(detail.holdings[0]?.price?.date)}</span>
+                  <span>Tanggal Last Update: {detail.period.last_update_date ?? "—"}</span>
                   <span className="opacity-40">•</span>
-                  <span>Porsi adalah persentase saham emiten, bukan bobot portofolio</span>
+                  <span>Saham Scrip tidak ditampilkan</span>
                 </div>
               </div>
             </Card>
+
+            {detail.transactions.length > 0 ? (
+              <Card className="overflow-hidden">
+                <div className="p-4 sm:p-5 border-b border-[var(--md-sys-color-outline-variant)]/60">
+                  <SectionTitle
+                    icon="ph:swap-duotone"
+                    title="Transaksi T5"
+                    subtitle={`Semua saham · ${detail.transactions.length} transaksi`}
+                    action={<Badge tone="primary">T5</Badge>}
+                  />
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-[11px]">
+                    <thead className="bg-[var(--md-sys-color-surface-container-high)]/70 text-[9px] font-mono uppercase tracking-wider text-[var(--md-sys-color-on-surface-variant)]">
+                      <tr>
+                        <th className="px-3 py-2.5 font-bold">Tanggal</th>
+                        <th className="px-3 py-2.5 font-bold">Emiten</th>
+                        <th className="px-3 py-2.5 font-bold">Broker</th>
+                        <th className="px-3 py-2.5 font-bold">Action</th>
+                        <th className="px-3 py-2.5 font-bold text-right">Lot</th>
+                        <th className="px-3 py-2.5 font-bold text-right">Value (M)</th>
+                        <th className="px-3 py-2.5 font-bold text-right">(Lot) Setelah</th>
+                        <th className="px-3 py-2.5 font-bold text-right">%</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[var(--md-sys-color-outline-variant)]/40">
+                      {detail.transactions.map((tx, index) => {
+                        const action = tx.action?.toUpperCase();
+                        const actionTone =
+                          action === "BUY"
+                            ? "text-emerald-600 dark:text-emerald-400"
+                            : action === "SELL"
+                              ? "text-rose-600 dark:text-rose-400"
+                              : "text-[var(--md-sys-color-on-surface-variant)]";
+                        return (
+                          <tr
+                            key={`${tx.ticker}-${tx.date}-${tx.broker}-${index}`}
+                            className="hover:bg-[var(--md-sys-color-surface-container-high)]/40"
+                          >
+                            <td className="px-3 py-2.5 font-mono text-[10px]">{tx.date}</td>
+                            <td className="px-3 py-2.5">
+                              <Link
+                                href={`/ownership?tab=saham&ticker=${encodeURIComponent(tx.ticker)}`}
+                                className="font-mono font-bold text-[var(--md-sys-color-primary)] hover:underline"
+                              >
+                                {tx.ticker}
+                              </Link>
+                            </td>
+                            <td className="px-3 py-2.5 font-mono text-[10px]">{tx.broker}</td>
+                            <td className={`px-3 py-2.5 font-mono font-bold ${actionTone}`}>
+                              {action || "—"}
+                            </td>
+                            <td className="px-3 py-2.5 text-right font-mono">
+                              {fmtLotT5(Math.abs(tx.change_lot ?? 0))}
+                            </td>
+                            <td className="px-3 py-2.5 text-right font-mono">
+                              {fmtValueM(tx.value_m)}
+                            </td>
+                            <td className="px-3 py-2.5 text-right font-mono">
+                              {fmtLotT5(tx.lot_after)}
+                            </td>
+                            <td className="px-3 py-2.5 text-right font-mono">
+                              {fmtPct(tx.pct_juli)}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </Card>
+            ) : null}
 
             <Card className="p-4 sm:p-5">
               <SectionTitle
                 icon="ph:database-duotone"
                 title="Kualitas data"
-                subtitle="Batas interpretasi snapshot investor"
+                subtitle="Batas interpretasi baseline Creative Trader"
               />
               <div className="mt-3 space-y-2.5">
-                <DataNote tone="warning">
+                <DataNote>
                   <ul className="list-disc pl-4 space-y-1">
                     {detail.data_quality.notes.map((note) => (
                       <li key={note}>{note}</li>
                     ))}
                   </ul>
                 </DataNote>
-                <div className="grid grid-cols-2 gap-2 text-[10px] font-mono">
-                  <QualityRow label="Snapshot pemegang saham" ok />
+                <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 text-[10px] font-mono">
                   <QualityRow label="Periodized holdings" ok={detail.data_quality.periodized_holdings} />
                   <QualityRow label="Transaksi T5" ok={detail.data_quality.t5_transactions} />
-                  <QualityRow label="G/L portofolio" ok={detail.data_quality.gl} />
+                  <QualityRow label="G/L peak-capital" ok={detail.data_quality.gl} />
+                  <QualityRow label="Market cap" ok={detail.data_quality.market_cap} />
+                </div>
+                <div className="text-[10px] text-[var(--md-sys-color-on-surface-variant)]">
+                  Tanggal harga: {detail.period.last_update_date ? fmtDate(detail.period.last_update_date) : "—"}
                 </div>
               </div>
             </Card>
@@ -360,7 +540,7 @@ export default function InvestorOwnershipTab() {
           <EmptyState
             icon="ph:user-circle-duotone"
             title="Pilih investor"
-            description="Ketik nama investor di panel kiri atau pilih salah satu hasil untuk melihat portofolio tercatat."
+            description="Cari nama investor di panel kiri. Data portofolio, T5 lintas saham, dan G/L peak-capital dihitung dari baseline Creative Trader."
           />
         ) : null}
       </div>

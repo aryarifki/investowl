@@ -21,6 +21,7 @@ from core.cache import cached
 from database import get_db
 from routers.shareholders import CONGLOMERATE_GROUPS
 from services import ct_baseline as ct
+from services import ct_parity
 
 router = APIRouter(prefix="/api/v1/ownership", tags=["Ownership & Research"])
 
@@ -1887,3 +1888,82 @@ def get_explorer(
             ],
         },
     }
+
+
+# ---------------------------------------------------------------------------
+# Creative Trader parity endpoints
+#
+# These routes are additive. The legacy SMtracker endpoints above remain the
+# fallback source whenever the quarantined CT baseline is unavailable.
+# ---------------------------------------------------------------------------
+
+
+@router.get("/investors/ct", summary="Cari investor pada baseline Creative Trader")
+@cached(ttl_seconds=1800, prefix="ownership_ct_investors_v1")
+def search_ct_investors(
+    q: str = Query("", description="Nama investor"),
+    limit: int = Query(12, ge=1, le=100),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    return ct_parity.search_investors(db, q, limit=limit)
+
+
+@router.get("/investors/ct/detail", summary="Detail investor Creative Trader")
+@cached(ttl_seconds=1800, prefix="ownership_ct_investor_detail_v1")
+def get_ct_investor_detail(
+    name: str = Query(..., min_length=2),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    payload = ct_parity.investor_detail(db, name.strip())
+    if not payload:
+        raise HTTPException(status_code=404, detail="Investor tidak ditemukan di baseline CT")
+    return payload
+
+
+@router.get("/explorer/ct", summary="Explorer kepemilikan dan transaksi Creative Trader")
+@cached(ttl_seconds=900, prefix="ownership_ct_explorer_v1")
+def get_ct_explorer(
+    mode: str = Query("stocks", pattern="^(stocks|investors)$"),
+    category: str = Query(
+        "kepemilikan", pattern="^(kepemilikan|transaksi|advanced)$"
+    ),
+    condition: str = Query("bertambah"),
+    ranges: Optional[str] = Query(
+        None, description="Bucket kepemilikan/SID, mis. >10,5-10"
+    ),
+    mktcap_tier: str = Query(
+        "big", pattern="^(micro|small|midsmall|mid|big)$"
+    ),
+    transaksi_range: str = Query("<5M", pattern="^(<5M|5-100M|>100M)$"),
+    investor_origin: str = Query("Local", pattern="^(Local|Foreign)$"),
+    investor_types: Optional[str] = Query(
+        None, description="Kode tipe investor dipisah koma, mis. ID,CP,IB,OTHER"
+    ),
+    retail_ranges: Optional[str] = Query(None),
+    portfolio_ranges: Optional[str] = Query(None),
+    sort: str = Query("default"),
+    order: str = Query("desc", pattern="^(asc|desc)$"),
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    try:
+        return ct_parity.explorer(
+            db,
+            mode=mode,
+            category=category,
+            condition=condition,
+            ranges=ranges,
+            mktcap_tier=mktcap_tier,
+            transaksi_range=transaksi_range,
+            investor_origin=investor_origin,
+            investor_types=investor_types,
+            retail_ranges=retail_ranges,
+            portfolio_ranges=portfolio_ranges,
+            sort=sort,
+            order=order,
+            limit=limit,
+            offset=offset,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
