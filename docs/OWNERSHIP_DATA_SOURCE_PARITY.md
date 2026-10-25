@@ -278,3 +278,18 @@ coverage for a sample of tickers and periods → add `ownership_periods` and
 `ownership_holders` with `source`/`as_of`/`fetched_at` → backfill → compare
 against `ct_baseline` on overlapping months → expose read-only with explicit
 provenance. No signal, threshold, model, or scheduling change.
+
+### Probe result (25 Oct 2026)
+
+The sample probe is documented in `docs/OWNERSHIP_EXODUS_PROBE.md`. In short:
+the token was renewed without clearing the browser session; all 10 tickers
+returned 5/5 periods (Feb–Sep 2026 available); BBCA's holder set matched 4/4
+exactly; Dwimuria's portfolio matched 6/6 exactly (BBCA, TOWR, SSIA, BELI, HEAL,
+WOOD); and 63 of 101 matched holder rows were within 0.01 percentage points.
+Residual differences (GOTO/Morgan Stanley, ASII/Astra, ADRO denominator,
+BRPT/Prajogo, BBCA/Government of Norway) are listed in the probe report.
+
+CT's `sl_mei`/`sl_jun` are scripless holdings, not total shares; percentage plus
+Exodus' own scrip/scripless breakdown should be the parity surface. T5, SID, and
+the curated group map remain uncovered, and redistribution rights remain the
+legal gate.
