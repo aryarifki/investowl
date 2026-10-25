@@ -67,7 +67,8 @@ below resolve the slots through metadata: `mei` → 2026-08-31, `jun` →
 - **Exact result:** 0 percentage mismatches (tolerance 0.011 pp), 0 share
   mismatches (CT `sl` vs Exodus `scripless`, tolerance 1 share), 0 CT-only,
   0 Exodus-only, and 0 duplicate canonical rows.
-- **Aliases:** 17 reviewed entries in `ownership_staging.holder_aliases`
+- **Aliases:** 31 reviewed entries in `ownership_staging.holder_aliases`
+  (17 from the 15-ticker sample plus 14 one-to-one full-universe residuals)
   normalize legal forms, custodian prefixes, short names, and two HEAL name
   changes. See `docs/OWNERSHIP_STAGING.md`.
 - **Investor portfolio:** Dwimuria 6/6 tickers exact — BBCA 54.94, TOWR 19.95,
@@ -195,7 +196,8 @@ The staging ingest is implemented in the isolated `ownership_staging` schema:
   `ownership_chart_snapshots`, `ownership_chart_points`,
   `majorholder_movements`, `ubo_snapshots`, `ubo_owners`, `backfill_state`.
 - Derived views: `investor_holdings`, `investor_index`.
-- 17 reviewed aliases; resolver and read-only reconciliation CLI.
+- 31 reviewed aliases (17 sample + 14 one-to-one full-universe residuals);
+  resolver and read-only reconciliation CLI.
 - Holder reconciliation: 30/30 ticker-slot comparisons exact, 240 matched rows,
   zero percentage/share mismatches and zero unmatched canonical rows.
 - Live samples: five tickers/latest period and ten tickers/eight periods, zero

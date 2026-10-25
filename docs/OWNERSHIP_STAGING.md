@@ -249,7 +249,7 @@ Controls and logs:
 - Pre-full-run staging snapshot (12:24): 200 periods, 1,294 holders,
   56 composition periods, 1,318 composition items, 15 chart snapshots,
   390 chart points, 127 majorholder rows, 15 UBO snapshots, 35 UBO owners,
-  17 aliases.
+  17 aliases (31 after the first full-universe residual review).
 
 ### CT parity
 
@@ -259,8 +259,10 @@ The 15-ticker Aug/Sep sample remains the reference reconciliation:
 - 0 percentage mismatches (tolerance 0.011 pp).
 - 0 share mismatches (CT `sl` vs Exodus `scripless`, tolerance 1 share).
 - 0 CT-only, 0 Exodus-only, 0 duplicate canonical rows.
-- 17 reviewed aliases cover legal forms, custodian prefixes, short names, and
-  two HEAL name changes.
+- The 17 aliases used by the 15-ticker sample cover legal forms, custodian
+  prefixes, short names, and two HEAL name changes. Fourteen additional
+  one-to-one full-universe residuals were then added; each has identical
+  percentage and scripless shares on both Aug/Sep slots (31 aliases total).
 - CT `mei`/`jun` are **31 Aug 2026** / **30 Sep 2026**, not May/June.
 - CT `sl_mei`/`sl_jun` are scripless holdings, not total shares; they can be 0
   while `pct` is positive, so percentage is the primary gate.

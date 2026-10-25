@@ -962,6 +962,8 @@ _LEGAL_TOKENS = frozenset(
         "LTD",
         "LIMITED",
         "PTE",
+        "SDN",
+        "BHD",
         "LLC",
         "INC",
         "INCORPORATED",
@@ -1104,6 +1106,93 @@ ALIAS_SEEDS: tuple[tuple[str, str, float, str], ...] = (
         "MSSB LLC SECURITIES CLEARANCE",
         1.0,
         "SSIA: CT long custodian string vs Exodus short name; Aug/Sep 3.28 exact.",
+    ),
+    # Full-universe residuals found by one-to-one reconciliation on the
+    # Aug/Sep slots. Each pair is the only unmatched row in its slot and has
+    # identical percentage and scripless shares, so the mapping is auditable.
+    (
+        "KAIROS EKSPRES INTERNASIONAL",
+        "KAIROS EKSPRES",
+        1.0,
+        "ABBA: CT full name vs Exodus short name; Aug/Sep 1.33 exact.",
+    ),
+    (
+        "NOBLE INVESTMENT CORPORATION SPC LTD",
+        "NOBLE INVESTMENT",
+        1.0,
+        "ABMM: CT legal suffix vs Exodus short name; Aug/Sep 3.50 exact.",
+    ),
+    (
+        "NT TST CO S A EDGBASTON ASIAN EQUITY JERSEY TRUST",
+        "EDGBASTON ASIAN EQUITY (JERSEY) TRUST",
+        0.95,
+        "ACES: CT custodian prefix vs Exodus fund; Aug/Sep 1.37 exact.",
+    ),
+    (
+        "ZICO TRUST S LTD",
+        "ZICO TRUST",
+        1.0,
+        "AGII: CT legal suffix vs Exodus short name; Aug/Sep 2.99 exact.",
+    ),
+    (
+        "KOREA INVESTMENT AND SEKURITAS INDONESIA",
+        "KOREA INVESTMENT AND SEKURITAS INDONESIA - REGISTRAR",
+        1.0,
+        "AGRS: CT name vs Exodus registrar suffix; Aug/Sep 2.96 exact.",
+    ),
+    (
+        "THE NT TST CO S A CIM INVESTMENT FUND ICAV",
+        "CIM INVESTMENT FUND ICAV",
+        0.95,
+        "AKRA: CT custodian prefix vs Exodus fund; Aug/Sep 1.74 exact.",
+    ),
+    (
+        "GOLDEN ARISTA INTERNATIONAL",
+        "GOLDEN ARISTA",
+        1.0,
+        "ALDO: CT full name vs Exodus short name; Aug/Sep 67.04 exact.",
+    ),
+    (
+        "DANAREKSA A C SPECIAL",
+        "SPECIAL",
+        0.95,
+        "ALTO: CT broker/account prefix vs Exodus short name; Aug/Sep 6.82 exact.",
+    ),
+    (
+        "GRIYA PRIMA AMANDA GPA",
+        "GRIYA PRIMA AMANDA",
+        1.0,
+        "AMAN: CT legal suffix vs Exodus short name; Aug/Sep 81.54 exact.",
+    ),
+    (
+        "KGI SECURITIES SINGAPORE PTE LTD",
+        "KGI SECURITIES",
+        1.0,
+        "AMFG: CT country/legal suffix vs Exodus short name; Aug/Sep 1.90 exact.",
+    ),
+    (
+        "YSW CO LTD",
+        "YSW&CO",
+        1.0,
+        "AMRT: CT legal suffix vs Exodus ampersand form; Aug/Sep 4.14 exact.",
+    ),
+    (
+        "REKSA DANA SUCORINVEST CITRA DANA BERIMBANG",
+        "TRADA",
+        0.95,
+        "ANDI: CT fund name vs Exodus short code; Aug/Sep 1.92 exact.",
+    ),
+    (
+        "DANIEL BUDI SETIAWAN",
+        "DANIEL BUDI SETIAWAN, MM.IR",
+        1.0,
+        "ASDM: CT name vs Exodus title suffix; Aug/Sep 3.00 exact.",
+    ),
+    (
+        "INTI SUKSES INTERNATIONAL",
+        "INTI SUKSES",
+        1.0,
+        "ASHA: CT full name vs Exodus short name; Aug/Sep 11.00 exact.",
     ),
 )
 

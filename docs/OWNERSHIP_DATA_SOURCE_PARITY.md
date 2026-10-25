@@ -345,7 +345,8 @@ periods (Feb–Sep 2026 available); Dwimuria's portfolio matched 6/6 exactly
 The earlier "63 of 101 within 0.01" result compared the wrong periods and is
 superseded.
 
-After staging 15 tickers × 8 periods and applying 17 reviewed aliases:
+After staging 15 tickers × 8 periods and applying the 17 reviewed aliases used
+by that sample (the table now has 31 after 14 full-universe residuals):
 
 - **30/30 ticker-slot comparisons exact**, **240 matched holder rows**.
 - 0 percentage mismatches, 0 share mismatches, 0 CT-only, 0 Exodus-only.

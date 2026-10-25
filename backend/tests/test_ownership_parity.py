@@ -21,6 +21,14 @@ def test_normalize_removes_legal_forms_and_titles():
         == "PERUSAHAAN DANANTARA ASSET MANAGEMENT"
     )
     assert normalize_holder_name("Astra International Tbk") == "ASTRA INTERNATIONAL"
+    assert (
+        normalize_holder_name("Arita Engineering Sdn Bhd")
+        == "ARITA ENGINEERING"
+    )
+    assert (
+        normalize_holder_name("Sphere Corporation Sdn Bhd")
+        == "SPHERE"
+    )
     assert normalize_holder_name("IR. T. PERMADI RACHMAT") == "T PERMADI RACHMAT"
     assert (
         normalize_holder_name("Bangkok Bank Public Company Limited")
