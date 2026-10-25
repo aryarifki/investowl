@@ -150,3 +150,85 @@ beneficial ownership, named investor portfolios/T5, broad monthly SID history,
 and validated 29-group mapping were not found in the inspected checked-in
 code or proven by the connected database. No signal pipeline or product data
 path was changed during this audit.
+
+---
+
+## Executed next steps (25 Oct 2026)
+
+### 1. Repeatable coverage measurement
+
+`backend/scripts/ownership_source_audit.py` performs a SELECT-only audit and
+`backend/services/ownership_sources.py` holds the field-family registry. Run:
+
+```bash
+cd /root/investowl/backend
+./venv/bin/python scripts/ownership_source_audit.py
+./venv/bin/python scripts/ownership_source_audit.py --json --no-reference
+```
+
+Observed on 25 Oct 2026 (reference date 2026-10-25):
+
+| Family | Source | Rows | Tickers | Max as-of | Age (days) | Reference snapshot |
+|---|---|---:|---:|---|---:|---|
+| prices | idx_daily | 946,905 | 982 | 2026-10-23 | 2 | no |
+| shares | idx_stock_summary | 963 | 963 | 2026-10-23 | 2 | no |
+| issuer_shareholders | idx_company_profile | 8,844 | 962 | — (no period) | — | no |
+| monthly_metrics | unverified | 25 | 15 | 2026-09-30 | 25 | no |
+| broker_activity | broker_feed | 1,987,985 | 882 | 2026-10-23 | 2 | no |
+| ct_holders | ct_reference_snapshot | 7,421 | 961 | — (no period) | — | **yes** |
+| ct_sid | ct_reference_snapshot | 4,788 | 959 | 2026-09 | 25 | **yes** |
+| ct_t5 | ct_reference_snapshot | 2,025 | 195 | — (no period) | — | **yes** |
+| ct_groups | ct_reference_snapshot | 168 | 168 | — (no period) | — | **yes** |
+
+The tool reports per-column non-null rates and marks unverified or quarantined
+families in its notes. It is measurement only: no writes, no ingestion, no
+signal-path access.
+
+### 2–3. Field-level provenance and explicit labeling
+
+The stock ownership response now separates provenance per field instead of one
+blanket label:
+
+- `profile.sources` = `{profile, price, shares, market_cap}`.
+- `profile.market_cap_basis` = `computed` (price × independent shares),
+  `reported` (reference snapshot), or `unavailable`.
+- `profile.market_cap_independent` is true only when both inputs are
+  non-reference tables.
+- `as_of` now also carries `shares` and `market_cap`.
+- `data_quality.reference_snapshot` and `data_quality.reference_as_of` mark the
+  quarantined baseline explicitly; UI labels read “Baseline CT (statis)” and
+  “bukan data live”.
+
+Numbers are unchanged: the same price × listed-shares rule is used, CT is still
+the fallback, and the response keys that existed before are preserved. The
+stock cache prefix was bumped to `ownership_stock_v5` so stale payloads without
+provenance are not served.
+
+### 4. Decision memo for the four blocked families
+
+The remaining families cannot be migrated without a source decision. No
+implementation should start until one option is chosen and documented.
+
+| Family | Option A: licensed feed | Option B: official disclosure route | Option C: reference-only |
+|---|---|---|---|
+| Monthly beneficial-owner holdings | Contract a data vendor that supplies holder rows with period, share counts, and identity keys | Use an official KSEI/IDX disclosure product if its terms permit redistribution inside InvestOwl | Keep the quarantined snapshot, label it static, never claim freshness |
+| Named investor portfolio / T5 | Vendor tape with stable investor identity and transaction dates | Any official transaction disclosure with the same grain | Keep parity tables static; do not substitute broker flow |
+| Broad monthly SID history | Vendor monthly SID series per ticker | Official monthly statistics with a reproducible publication date | Keep the partial `monthly_ownership_metrics` marked unverified |
+| Conglomerate membership | Licensed mapping with effective dates | Published group/affiliation filings, curated with citations | Keep the 29-group snapshot static; keep `master_emiten` partial map unused for parity |
+
+Evidence required before any option is accepted: source/contract identity,
+permitted use and retention, refresh cadence, revision policy, grain (period,
+share vs lot, named vs aggregate), coverage measurement from the script above,
+and a repeatable ingestion function with `source`/`as_of`/run lineage. Without
+all of these, the family stays unavailable or reference-only.
+
+### Acceptance gates before switching a family
+
+1. Coverage and freshness measured, not assumed, with the audit script.
+2. Field definitions, units, and period semantics documented and matched to the
+   parity field.
+3. Overlap comparison passes on rows/values where definitions match.
+4. Switch with explicit `source`/`as_of`/quality flags; CT fallback stays for
+   parity comparison only.
+5. Removal of a fallback requires a written approval referencing the measured
+   evidence. No change to signals, thresholds, models, retraining, or scheduling.

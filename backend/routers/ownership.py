@@ -22,6 +22,7 @@ from database import get_db
 from routers.shareholders import CONGLOMERATE_GROUPS
 from services import ct_baseline as ct
 from services import ct_parity
+from services.ownership_sources import market_cap_provenance
 
 router = APIRouter(prefix="/api/v1/ownership", tags=["Ownership & Research"])
 
@@ -187,6 +188,7 @@ def _price_snapshot(db: Session, tickers: Iterable[str]) -> dict[str, dict[str, 
             "month_start_date": r[5].isoformat() if r[5] else None,
             "month_start_close": _round(month_close, 4) if r[6] is not None else None,
             "mtd_pct": _pct_change(latest_close, month_close),
+            "source": "prices",
         }
     return result
 
@@ -444,6 +446,7 @@ def _data_quality(
     has_t5: bool = False,
     has_sid: bool = False,
     has_ct_baseline: bool = False,
+    reference_as_of: str | None = None,
 ) -> dict[str, Any]:
     notes: list[str] = []
     if not has_monthly:
@@ -466,9 +469,10 @@ def _data_quality(
         else "Market cap dan jumlah saham beredar belum tersedia untuk emiten ini."
     )
     if has_ct_baseline:
+        stamp = f" per {reference_as_of}" if reference_as_of else ""
         notes.append(
-            "Baseline CT bersifat quarantined: dipakai untuk parity ownership, "
-            "tidak dipakai di jalur sinyal."
+            f"Baseline CT{stamp} bersifat statis dan quarantined: dipakai untuk parity "
+            "ownership, bukan data live, dan tidak dipakai di jalur sinyal."
         )
     return {
         "ownership_snapshot": has_holders,
@@ -480,6 +484,8 @@ def _data_quality(
         "shares_outstanding": has_market_cap,
         "gl": False,
         "ct_baseline": has_ct_baseline,
+        "reference_snapshot": has_ct_baseline,
+        "reference_as_of": reference_as_of,
         "notes": notes,
     }
 
@@ -503,6 +509,7 @@ def _company_shares(db: Session, ticker: str) -> dict[str, Any] | None:
         "as_of": row[0].isoformat() if row[0] else None,
         "listed_shares": _f(row[1]),
         "tradeable_shares": _f(row[2]),
+        "source": "company_shares",
     }
 
 
@@ -638,7 +645,7 @@ def _holder_rows(db: Session, ticker: str) -> list[dict[str, Any]]:
 
 
 @router.get("/stock/{ticker}", summary="Profil kepemilikan satu emiten")
-@cached(ttl_seconds=3600, prefix="ownership_stock_v4")
+@cached(ttl_seconds=3600, prefix="ownership_stock_v7")
 def get_stock_ownership(ticker: str, db: Session = Depends(get_db)) -> dict[str, Any]:
     t = ticker.upper().replace(".JK", "").strip()
     if not t:
@@ -671,18 +678,26 @@ def get_stock_ownership(ticker: str, db: Session = Depends(get_db)) -> dict[str,
             "source": "ct_baseline",
         }
 
-    listed_shares = (shares or {}).get("listed_shares") or ct_meta_row.get("sec_num")
-    market_cap = (
-        _round(price["close"] * listed_shares, 2)
-        if price and price.get("close") and listed_shares
-        else None
+    listed_shares = (shares or {}).get("listed_shares")
+    shares_source = (shares or {}).get("source")
+    shares_as_of = (shares or {}).get("as_of")
+    if not listed_shares and ct_meta_row.get("sec_num"):
+        listed_shares = _f(ct_meta_row.get("sec_num"))
+        shares_source = "ct_baseline.ticker_meta"
+        shares_as_of = None
+
+    cap = market_cap_provenance(
+        price_close=(price or {}).get("close"),
+        price_date=(price or {}).get("date"),
+        price_source=(price or {}).get("source"),
+        listed_shares=listed_shares,
+        shares_as_of=shares_as_of,
+        shares_source=shares_source,
+        ct_market_cap_b=ct_meta_row.get("mktcap_b"),
     )
-    if market_cap is None and ct_meta_row.get("mktcap_b") is not None:
-        market_cap = _round(_f(ct_meta_row.get("mktcap_b")) * 1_000_000_000, 2)
+    market_cap = _round(cap["value"], 2) if cap["value"] is not None else None
     market_cap_b = (
-        _round(market_cap / 1_000_000_000, 2)
-        if market_cap is not None
-        else (ct_meta_row.get("mktcap_b") or None)
+        _round(market_cap / 1_000_000_000, 2) if market_cap is not None else None
     )
 
     if (
@@ -755,7 +770,15 @@ def get_stock_ownership(ticker: str, db: Session = Depends(get_db)) -> dict[str,
             "badge": ct_meta_row.get("badge"),
             "scripless_lot": ct_meta_row.get("sl_ribu_lot"),
             "pct_scrip": ct_meta_row.get("pct_sl"),
-            "source": "ct_baseline" if ct_meta_row else "smtracker",
+            "source": "smtracker" if meta else ("ct_baseline" if ct_meta_row else None),
+            "sources": {
+                "profile": "smtracker" if meta else ("ct_baseline" if ct_meta_row else None),
+                "price": (price or {}).get("source"),
+                "shares": shares_source,
+                "market_cap": cap["source"],
+            },
+            "market_cap_basis": cap["basis"],
+            "market_cap_independent": cap["independent"],
         },
         "summary": summary,
         "composition": composition,
@@ -775,10 +798,13 @@ def get_stock_ownership(ticker: str, db: Session = Depends(get_db)) -> dict[str,
             has_t5=bool(ct_t5),
             has_sid=bool(ct_sid),
             has_ct_baseline=has_ct,
+            reference_as_of=ct_last_update,
         ),
         "as_of": {
             "price": (price or {}).get("date"),
             "monthly": (monthly or {}).get("period_date"),
+            "shares": shares_as_of,
+            "market_cap": cap["as_of"],
             "shareholders": "snapshot saat ini",
             "ct_baseline": ct_last_update,
         },

@@ -339,7 +339,7 @@ export default function GroupDashboard() {
               <Badge tone="primary">Grup terpilih</Badge>
               <Badge>{groupsData.coverage.mapped_groups} grup terpetakan</Badge>
               {detail?.group.ct_baseline || groupsData.coverage.ct_baseline ? (
-                <Badge tone="up">Baseline CT</Badge>
+                <Badge tone="up">Baseline CT (statis)</Badge>
               ) : null}
               <span className="text-[10px] font-mono text-[var(--md-sys-color-on-surface-variant)]">
                 Harga per {fmtDate(groupsData.as_of)}

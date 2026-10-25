@@ -246,14 +246,14 @@ export default function StockOwnershipTab() {
               <Badge tone="primary">{ticker}</Badge>
               <Badge tone={isCtBaseline ? "primary" : data?.data_quality.monthly_composition ? "up" : "warning"}>
                 {isCtBaseline
-                  ? "Baseline CT"
+                  ? "Baseline CT (statis)"
                   : data?.data_quality.monthly_composition
                     ? "KSEI bulanan"
                     : "Snapshot pemegang saham"}
               </Badge>
               <span className="text-[10px] font-mono text-[var(--md-sys-color-on-surface-variant)]">
                 {isCtBaseline
-                  ? `CT ${data?.as_of.ct_baseline ?? "baseline"}`
+                  ? `CT ${data?.as_of.ct_baseline ?? "baseline"} · bukan data live`
                   : data?.as_of.monthly
                     ? `KSEI ${fmtDate(data.as_of.monthly)}`
                     : "Snapshot saat ini"}
@@ -363,7 +363,7 @@ export default function StockOwnershipTab() {
               value={data.profile.total_sid !== null ? fmtNumber(data.profile.total_sid) : "—"}
               sub={
                 isCtBaseline
-                  ? `Baseline CT · ${data.as_of.ct_baseline ?? "Sep 2026"}`
+                  ? `Baseline CT (statis) · ${data.as_of.ct_baseline ?? "Sep 2026"}`
                   : data.data_quality.monthly_composition
                     ? "Snapshot KSEI bulanan"
                     : "Belum tersedia untuk emiten ini"
@@ -400,7 +400,7 @@ export default function StockOwnershipTab() {
                     }
                   >
                     {displayComposition?.basis === "ct_baseline_pct_history"
-                      ? "Baseline CT"
+                      ? "Baseline CT (statis)"
                       : displayComposition?.basis === "monthly_ownership_metrics"
                         ? "KSEI"
                         : "Snapshot"}
@@ -491,7 +491,7 @@ export default function StockOwnershipTab() {
             <div className="p-4 sm:p-5 border-b border-[var(--md-sys-color-outline-variant)]/60">
               <SectionTitle
                 icon="ph:list-numbers-duotone"
-                title={displayHolders ? "Pemegang saham >1% (Baseline CT)" : "Pemegang saham tercatat"}
+                title={displayHolders ? "Pemegang saham >1% (Baseline CT, statis)" : "Pemegang saham tercatat"}
                 subtitle={
                   displayHolders
                     ? "Perbandingan posisi Mei vs Jun · status perubahan kepemilikan"
@@ -699,7 +699,7 @@ export default function StockOwnershipTab() {
                   <QualityRow label="Periodized holdings" ok={data.data_quality.periodized_holdings} />
                   <QualityRow label="Transaksi T5" ok={data.data_quality.t5_transactions} />
                   <QualityRow label="Riwayat SID" ok={Boolean(data.data_quality.sid_history)} />
-                  <QualityRow label="Baseline CT" ok={isCtBaseline} />
+                  <QualityRow label="Baseline CT (statis)" ok={isCtBaseline} />
                   <QualityRow label="Market cap" ok={data.data_quality.market_cap} />
                   <QualityRow label="G/L portofolio" ok={false} />
                 </div>

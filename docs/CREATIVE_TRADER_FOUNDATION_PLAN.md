@@ -80,6 +80,10 @@ cd /root/investowl/backend
 1. **Independent data path**
    - The field-by-field source inventory and migration gates are documented in
      [`OWNERSHIP_DATA_SOURCE_PARITY.md`](./OWNERSHIP_DATA_SOURCE_PARITY.md).
+   - Coverage is measured with `backend/scripts/ownership_source_audit.py`;
+     stock responses expose per-field provenance (`profile.sources`,
+     `profile.market_cap_basis`) and label the quarantined baseline as static
+     reference data.
    - Current price, shares, and issuer-profile fields have IDX acquisition
      paths; equivalent monthly beneficial-owner lots, investor-level T5, full
      SID/composition history, and conglomerate memberships remain gaps.
