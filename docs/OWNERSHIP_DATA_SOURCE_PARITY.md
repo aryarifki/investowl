@@ -13,12 +13,12 @@ unavailable; do not synthesize or silently substitute them.
 | Latest close and price history | SMtracker `prices`; CT latest close fallback | IDX daily stock feed in `SMtracker/src/idx_bandarmology/idx_api.py` | Compare ticker/date coverage, adjustment policy, and close values. CT fallback remains only for missing SMtracker prices. |
 | Listed/tradeable shares; current market cap | `company_shares` from IDX; CT `ticker_meta` fallback | IDX GetStockSummary, stored by `upsert_company_shares()` | Current snapshot exists; history is not represented by the current one-row-per-ticker table. Validate freshness/coverage before disabling CT fallback. |
 | Major/substantial holders | `company_shareholders` from IDX company profile; CT holders used by parity UI | IDX `/ListedCompany/GetCompanyProfilesDetail` in `idx_api.py` | Semantics and coverage differ: company-profile holders are not monthly KSEI beneficial-owner holdings. No direct replacement for CT `mei`/`jun` lots and percentages. |
-| Monthly holder lots, holder change/status, investor portfolio | `ct_baseline.holders` and `investor_holdings` | **Correction:** Stockbit Exodus `GET /insider/shareholding/composition/companies/{symbol}` returns `periods[]` with `report_date`, `total_shares`, and per-holder `shares`/`percentage`/`previous_*`. `GET /insider/company/majorholder` returns dated holder movements. The authenticated client and token renewal already exist in `SMtracker/src/idx_bandarmology/broker_api.py`. | No ingestion job, storage table, or identity mapping exists yet. Current token returned 401 on 25 Oct 2026, so renewal is required before any backfill. Redistribution rights for this feed are not established by the CT license. |
-| Foreign/hidden/retail monthly composition history | `ct_baseline.pct_history`; `monthly_ownership_metrics` has partial aggregate metrics | Stockbit Exodus `GET /emitten-metadata/shareholders/{symbol}/chart` (special token) returns `legend[]` categories with dated `shares`/`value` plus `first_available_date`/`last_available_date`. | Category labels must be mapped to CT's foreign/hidden/retail definitions and validated over overlapping months. No ingestion implemented yet. |
+| Monthly holder lots, holder change/status, investor portfolio | `ct_baseline.holders` and `investor_holdings` | **Correction:** Stockbit Exodus `GET /insider/shareholding/companies/{company_id}?report_date=...` returns holder snapshots with `shares`/`percentage`/`previous_*`; `GET /insider/shareholding/composition/companies/{symbol}` returns a separate category/named composition series. `GET /insider/company/majorholder` returns dated holder movements. The authenticated client and token renewal already exist in `SMtracker/src/idx_bandarmology/broker_api.py`. | Implemented in isolated `ownership_staging` via `backend/scripts/backfill_ownership.py`; the 15-ticker Aug/Sep sample reconciles 30/30 exactly. Full-universe run is in progress. Redistribution rights are still not established by the CT license. |
+| Foreign/hidden/retail monthly composition history | `ct_baseline.pct_history`; `monthly_ownership_metrics` has partial aggregate metrics | Stockbit Exodus `GET /emitten-metadata/shareholders/{symbol}/chart` (special token) returns `legend[]` categories with dated `shares`/`value` plus `first_available_date`/`last_available_date`. | Local/Foreign chart is staged; `Foreign` matches CT `pct_asing` to four decimals on the Sep 2026 sample. No `<1%` or retail split is exposed, so those CT fields remain unavailable rather than inferred. |
 | SID history | CT `sid_history`; partial `monthly_ownership_metrics.total_sid` | No per-period holder-count series found in the documented Exodus shareholder endpoints; chart `summary` carries shares/percentage, not investor count. `monthly_ownership_metrics` remains unverified. | Keep SID unavailable unless a source that actually reports investor counts is found. Do not derive SID from holder rows, because >1% holders are not the full investor population. |
-| T5 transactions and per-investor aggregation | `ct_baseline.t5_transactions` | `GET /insider/company/majorholder` gives holder-level changes (name, date, previous/current shares, action) but has no broker code, intraday transaction grain, or investor T5 tape. | Not equivalent to T5. A separate authorized T5 feed is still required; do not relabel major-holder movements as T5. |
-| Conglomerate groups/membership | `ct_baseline.groups` and `group_members` | `GET /insider/shareholding/ubo/companies/{symbol}` exposes beneficial owners and subholdings; `GET /insider/shareholding/network` needs a valid `root_id`. | Partial relationship data, not a curated 29-group map with effective dates. Would require curation and validation, not a direct import. |
-| Issuer and sector metadata | CT `ticker_meta`; SMtracker `tickers`/IDX company profile | IDX universe and company profile | Compare code/name/sector mappings and refresh cadence; keep unknown values unavailable. |
+| T5 transactions and per-investor aggregation | `ct_baseline.t5_transactions` | `GET /insider/company/majorholder` gives holder-level changes (name, date, previous/current shares, action) but has no broker code, intraday transaction grain, or investor T5 tape. | Staged as `majorholder_movements` but **not equivalent to T5**. A separate authorized T5 feed is still required; do not relabel major-holder movements as T5. |
+| Conglomerate groups/membership | `ct_baseline.groups` and `group_members` | `GET /insider/shareholding/ubo/companies/{symbol}` exposes beneficial owners and subholdings; `GET /insider/shareholding/network` needs a valid `root_id`. | Staged as UBO snapshots/owners; partial relationship data, not a curated 29-group map with effective dates. Would require curation and validation, not a direct import. |
+| Issuer and sector metadata | CT `ticker_meta`; SMtracker `tickers`/IDX company profile | IDX universe and company profile; Exodus `GET /emitten/{symbol}/info` | Exodus `company_meta` is staged for company-id mapping and issuer/sector cross-checks, but it is not a CT `ticker_meta` replacement. Keep unknown values unavailable. |
 
 ## Migration sequence and acceptance gates
 
@@ -38,13 +38,21 @@ unavailable; do not synthesize or silently substitute them.
 ## Current conclusion
 
 The SMtracker codebase provides useful independent IDX sources for daily prices,
-current shares, company-profile shareholders, board, and fundamentals. It does
-not currently provide equivalent monthly investor holdings, CT-style T5,
-historical SID/composition coverage, or conglomerate membership. Therefore the
-UI and behavior can be parity-tested, but **100% independent-data parity is not
-currently established**. Preserve the CT-backed feature surface and mark
-individual fields unavailable if/when the reference is removed before a
-validated replacement exists.
+current shares, company-profile shareholders, board, and fundamentals. A
+separate independent path now stages six Stockbit Exodus ownership families in
+`ownership_staging`: company metadata, named monthly holders, category/named
+composition, Local/Foreign chart history, dated major-holder movements, and UBO.
+The monthly holder family is exact on the 15-ticker Aug/Sep sample, and the chart
+`Foreign` series matches CT `pct_asing` to four decimals on the five-ticker Sep
+sample. The full-universe run is in progress.
+
+**100% independent-data parity is still not established.** T5 investor
+transactions, broad monthly SID history, and the curated 29-group map have no
+equivalent source; composition is source-corrupt for some periods; and the
+Stockbit feed's redistribution rights are unconfirmed. Preserve the CT-backed
+feature surface and mark individual fields unavailable if/when the reference is
+removed before a validated replacement exists. Do not route any staged family
+into signals, thresholds, models, retraining, or P1.
 
 ## Database coverage observed (25 Oct 2026)
 
@@ -82,8 +90,9 @@ No, the full CT Explorer data surface cannot currently be rebuilt from the
 observed SMtracker feeds alone. T5 investor transactions, broad monthly SID
 history, and a validated conglomerate map still lack an equivalent source.
 Monthly beneficial-owner rows are the exception: a documented authenticated
-endpoint exists, but no ingestion has been implemented (see correction below).
-Without ingestion, identity mapping, measurement, and permitted use, those
+endpoint exists and is now ingested into isolated staging (see the correction
+below), but full-universe coverage, identity reconciliation, measured parity,
+and permitted use still gate any production exposure. Without those gates, the
 fields remain unavailable or reference-only.
 
 ## Clarification from `SMtracker/next-build` review (25 Oct 2026)
@@ -116,6 +125,11 @@ connected database; the target architecture in `next-build` points to the
 intended future path, not current source availability.
 
 ## SMtracker acquisition-code audit (25 Oct 2026)
+
+> Historical note: this section records the pre-implementation audit. The
+> Exodus ingestion and staging described below were implemented later on the
+> same day; consult “Implemented staging and dedicated backfill” for the current
+> state.
 
 I also traced the actual acquisition functions and table writes in the
 SMtracker repository (read-only; no ingestion job was run):
@@ -237,8 +251,9 @@ all of these, the family stays unavailable or reference-only.
 ## Correction (25 Oct 2026): Stockbit Exodus shareholder endpoints
 
 An earlier conclusion in this document said no corresponding source existed for
-monthly holder data. That was too strong. The source is documented and the
-client already exists; what is missing is the ingestion job.
+monthly holder data. That was too strong. The source is documented, the client
+already exists, and the ingestion job is now implemented in the isolated
+`ownership_staging` schema.
 
 Verified pieces in `/root/SMtracker`:
 
@@ -280,6 +295,43 @@ coverage for a sample of tickers and periods → add `ownership_periods` and
 against `ct_baseline` on overlapping months → expose read-only with explicit
 provenance. No signal, threshold, model, or scheduling change.
 
+### Implemented staging and dedicated backfill (25 Oct 2026)
+
+The minimal sequence above has been executed for the source-backed families,
+without API exposure or signal-path changes:
+
+- **Schema:** `ownership_staging.ingest_runs`, `periods`, `holders`,
+  `company_meta`, `composition_periods`, `composition_items`,
+  `ownership_chart_snapshots`, `ownership_chart_points`,
+  `majorholder_movements`, `ubo_snapshots`, `ubo_owners`, `backfill_state`,
+  `holder_aliases`, plus read-only `investor_holdings` and `investor_index`
+  views. Every family carries `source`, `batch_id`, and `fetched_at`; most also
+  carry `source_endpoint`.
+- **Backfill CLI:** `backend/scripts/backfill_ownership.py` supports universe,
+  period, and family selection; `--dry-run`, `--report`, `--json`; resumable
+  `backfill_state`; idempotent replacement; and a shared 60 req/min default.
+  Run it with `/root/SMtracker/venv/bin/python3` so token renewal has Playwright
+  and `curl_cffi`.
+- **Integration:** `SMtracker/src/idx_bandarmology/ownership_hook.py` invokes the
+  CLI from `backfill_daily.py`, `backfill_monthly.py`,
+  `backfill_fundamentals.py`, `backfill_foreign_flow.py`, and
+  `backfill_index_summary.py`. The hook is non-fatal, logs to
+  `/root/SMtracker/debug/ownership_<script>_<YYYYMMDD>.log`, and is disabled by
+  `OWNERSHIP_BACKFILL_ENABLED=0`. Each caller has `--skip-ownership`.
+- **Samples:** the five-ticker latest-period run and the ten-ticker/eight-period
+  run completed with zero failures. `holders` matched CT exactly on the
+  Aug/Sep slot; chart `Foreign` matched CT `pct_asing` to four decimals.
+- **Full run:** the 1,005-ticker × 8-period run was launched on 25 Oct 2026 at
+  12:25 (60 req/min, roughly 15,076 requests). It is resumable; completion and
+  full-universe alias reconciliation remain open.
+
+Composition is the one source family that is only partially usable: live
+responses contained periods with `total_shares=1` and percentages equal to
+`shares * 100`, plus February periods whose percentages summed to 3–85%. The
+ingest skips invalid periods, keeps valid ones, records reasons in
+`ingest_runs.notes`, and leaves `backfill_state` as `partial` for retry. It does
+not repair or synthesize a period.
+
 ### Probe result and staging reconciliation (25 Oct 2026)
 
 The sample probe is documented in `docs/OWNERSHIP_EXODUS_PROBE.md`. The token
@@ -306,8 +358,9 @@ After staging 15 tickers × 8 periods and applying 17 reviewed aliases:
 T5, SID, and the curated group map remain uncovered, and redistribution rights
 remain the legal gate.
 
-The isolated `ownership_staging` schema now contains 15 tickers × 8 periods
-(120 period rows, 955 holder rows), a reviewed `holder_aliases` table, and
-read-only reconciliation tooling. It is not exposed through the API and does not
-touch the signal path. Details and the full-backfill gates are in
-`docs/OWNERSHIP_STAGING.md`.
+The isolated `ownership_staging` schema now contains the original 15-ticker
+holder sample plus live samples of all six families, a reviewed
+`holder_aliases` table, read-only reconciliation tooling, and resumable
+`backfill_state`. The full-universe run is in progress. It is not exposed through
+the API and does not touch the signal path. Details and the full-backfill gates
+are in `docs/OWNERSHIP_STAGING.md`.

@@ -98,6 +98,79 @@ The monthly holder family is therefore **exact on the 15-ticker sample** when
 the CT slot dates and reviewed aliases are applied. The remaining parity work is
 coverage (full universe), not a known holder-level residual.
 
+## Extended families (25 Oct 2026)
+
+The dedicated backfill also probes and stages five non-holder families:
+
+### Company metadata
+
+`GET /emitten/{symbol}/info` returns `company_id`, name, exchange, sector,
+sub-sector, status, and country. It is required to address the historical holder
+endpoint and is staged in `ownership_staging.company_meta`. The five-ticker
+sample resolved 5/5.
+
+### Category/named composition
+
+`GET /insider/shareholding/composition/companies/{symbol}` returns eight periods
+(Feb–Sep 2026) with `total_shares`, scrip/scripless totals, and category/named
+items. Live responses were only partly usable:
+
+- March–June periods passed validation and were staged.
+- February periods often summed to 3–85% instead of ~100%.
+- July–September periods returned `total_shares=1` and percentages equal to
+  `shares * 100` (for example, 54.94% appeared as 6,772,995,000%).
+- GOTO's entire response was invalid on 25 Oct 2026.
+
+The ingest skips invalid periods, keeps valid ones, records the reasons in
+`ingest_runs.notes`, and leaves `backfill_state` as `partial` so a later run can
+retry. It does not repair or synthesize the source. The composition buckets are
+the endpoint's own labels, not CT's foreign `<1%`/retail split.
+
+### Local/Foreign chart
+
+`GET /emitten-metadata/shareholders/{symbol}/chart` uses the special token from
+`POST /emitten-metadata/shareholders/token`. With `value_year=12` it returned 13
+monthly points for each of `Local` and `Foreign` (26 rows/ticker), plus summary
+total shares. `Foreign` matched `ct_baseline.pct_history.pct_asing` on the Sep
+2026 slot to four decimals:
+
+| Ticker | Chart Foreign | CT `pct_asing` |
+|---|---:|---:|
+| BBCA | 68.88938 | 68.8894 |
+| BBRI | 56.39551 | 56.3955 |
+| GOTO | 70.06814 | 70.0681 |
+| ASII | 67.98402 | 67.9840 |
+| UNVR | 46.39825 | 46.3983 |
+
+The chart has no `<1%` or retail category, so CT `pct_asing_lt1` and
+`pct_ritel` remain unavailable.
+
+### Major-holder movements
+
+`GET /insider/company/majorholder` returned dated movements with
+previous/current/change shares and percentages, action type, nationality, broker
+code/group, and data-source labels. GOTO returned 17 rows across two pages in a
+45-day window; BBCA and UNVR had no movements in that window. The family is
+sparse and is **not T5**: there is no broker transaction tape or intraday grain.
+
+### UBO
+
+`GET /insider/shareholding/ubo/companies/{symbol}` returned snapshots and
+beneficial-owner/subholding rows. BBCA's UBO is Robert Budi Hartono 55% via
+Dwimuria; five tickers produced eight owner rows. This is relationship data, not
+the curated 29-group map with effective dates.
+
+### Staging and status
+
+All five families are staged with `source`, `batch_id`, and `fetched_at` (and
+`source_endpoint` where applicable). The dedicated CLI is
+`backend/scripts/backfill_ownership.py`. It supports family/period/universe
+selection, `--dry-run`, `--report`, `--json`, resume state, idempotent
+replacement, and a shared rate limit. The five-ticker latest-period and
+ten-ticker/eight-period samples completed with zero failures; the full
+1,005-ticker × 8-period run was launched on 25 Oct 2026 at 12:25 and is in
+progress.
+
 ## Not covered
 
 - **SID history:** no unique-investor-count series. The shareholder chart
@@ -113,30 +186,40 @@ coverage (full universe), not a known holder-level residual.
   feed. Permission must be confirmed before storing beyond local analysis or
   exposing it through InvestOwl.
 
-## Implemented staging (not yet exposed)
+## Implemented staging (not exposed)
 
 The staging ingest is implemented in the isolated `ownership_staging` schema:
 
-- `periods`, `holders`, `ingest_runs`, and `holder_aliases`.
-- 15 tickers × 8 periods = 120 period rows and 955 holder rows.
+- Holder path: `periods`, `holders`, `holder_aliases`, `ingest_runs`.
+- Extended path: `company_meta`, `composition_periods`, `composition_items`,
+  `ownership_chart_snapshots`, `ownership_chart_points`,
+  `majorholder_movements`, `ubo_snapshots`, `ubo_owners`, `backfill_state`.
+- Derived views: `investor_holdings`, `investor_index`.
 - 17 reviewed aliases; resolver and read-only reconciliation CLI.
-- Reconciliation: 30/30 ticker-slot comparisons exact, 240 matched rows, zero
-  percentage/share mismatches and zero unmatched canonical rows.
+- Holder reconciliation: 30/30 ticker-slot comparisons exact, 240 matched rows,
+  zero percentage/share mismatches and zero unmatched canonical rows.
+- Live samples: five tickers/latest period and ten tickers/eight periods, zero
+  failures across all six families.
+- Full run: 1,005 tickers × 8 periods, launched 25 Oct 2026 12:25 at 60
+  requests/minute; resumable per family/ticker/period. It was still running when
+  this document was updated.
 
-Backfill target: Feb–Sep 2026 (8 periods) × 961 CT tickers, with
-`/emitten/{symbol}/info` for `company_id` mapping. At 60 requests/minute this is
-roughly 2.4 hours and is resumable per ticker/period. It has **not** been run for
-the full universe.
+The dedicated CLI is `backend/scripts/backfill_ownership.py`; run it with
+`/root/SMtracker/venv/bin/python3` for Playwright/`curl_cffi` token renewal. It
+writes only staging and has no API/signal wiring. See
+`docs/OWNERSHIP_STAGING.md` for the full table/command reference.
 
 Migration gates:
 
-1. Coverage: full-universe backfill (961 tickers × 8 periods) — **open**;
-   sample 15/15 tickers have 8/8 periods.
+1. Coverage: full-universe backfill (1,005 tickers × 8 periods) — **in
+   progress**; the 15-ticker holder sample has 8/8 periods and the ten-ticker
+   sample has 80/80 holder periods.
 2. Identity: reviewed alias mapping — **sample 240/240 matched**; full
    universe open.
-3. Percentage/shares: — **sample 0 mismatches**; full universe open.
+3. Percentage/shares: **sample 0 mismatches**; chart Foreign matches CT
+   `pct_asing` on five tickers; full universe open.
 4. Isolation: **satisfied** — staging only; no API, signal, threshold, model,
-   retraining, or scheduler change.
+   retraining, scheduler, or `ct_baseline` write.
 
 ## Verdict
 
@@ -144,8 +227,11 @@ The monthly holder family is **verified exact on the 15-ticker Aug/Sep sample**
 through the existing Exodus client. The investor-portfolio family is exact for
 the sampled investor. CT's share columns are scripless and can be zero even when
 pct is non-zero, so percentage plus Exodus' scrip/scripless breakdown is the
-parity surface. T5, SID, and the curated group map remain without an equivalent
-source, and redistribution rights remain the legal gate.
+parity surface. The chart `Foreign` series matches CT `pct_asing` to four
+decimals on the five-ticker sample. Composition is source-corrupt for some
+periods and is staged only where internally valid. T5, SID, and the curated
+group map remain without an equivalent source, and redistribution rights remain
+the legal gate.
 
 Details of the staging schema, alias table, and reconciliation CLI are in
 `docs/OWNERSHIP_STAGING.md`.

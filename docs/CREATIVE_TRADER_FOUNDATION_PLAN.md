@@ -1,6 +1,9 @@
 # Creative Trader parity foundation
 
-Status: CT ownership and Explorer parity implemented; independent data-path migration remains in progress — 15-ticker Exodus staging reconciles 30/30 exact, full backfill pending (2026-10-25).
+Status: CT ownership and Explorer parity implemented; independent ownership
+staging and a dedicated backfill are implemented — the 15-ticker holder sample
+reconciles 30/30 exact, the five-ticker chart `Foreign` series matches CT
+`pct_asing`, and the full-universe run is in progress (2026-10-25).
 
 ## Goal
 
@@ -54,6 +57,26 @@ cd /root/investowl/backend
 ## What is already implemented
 
 - `ct_baseline` importer and read-only helper layer.
+- Isolated `ownership_staging` schema for six source-backed Exodus families:
+  `company_meta`, `holders`/`periods`, `composition_periods`/`items`,
+  `ownership_chart_snapshots`/`points`, `majorholder_movements`, and
+  `ubo_snapshots`/`owners`, plus `backfill_state`, `holder_aliases`, and
+  read-only `investor_holdings`/`investor_index` views. Every family carries
+  `source`/`batch_id`/`fetched_at` provenance.
+- Dedicated resumable backfill CLI
+  `backend/scripts/backfill_ownership.py` with universe/period/family selection,
+  `--dry-run`, `--report`, `--json`, idempotent replacement, and a shared rate
+  limit.
+- Non-fatal `ownership_hook.py` integration in `backfill_daily.py`,
+  `backfill_monthly.py`, `backfill_fundamentals.py`, `backfill_foreign_flow.py`,
+  and `backfill_index_summary.py`. Ownership failure never aborts the broker or
+  signal pipeline; `OWNERSHIP_BACKFILL_ENABLED=0` disables it and each caller has
+  `--skip-ownership`.
+- Live verification: 30/30 holder ticker-slot comparisons exact on the
+  15-ticker Aug/Sep sample; chart `Foreign` matches CT `pct_asing` to four
+  decimals on BBCA/BBRI/GOTO/ASII/UNVR; composition valid periods only (source
+  corruption is skipped, not repaired); majorholder and UBO staged but not
+  relabeled as T5 or the 29-group map.
 - Stock ownership response enriched with CT holders, composition history, SID,
   T5 transactions/summary, market cap, and data-quality flags.
 - 29-group dashboard with CT constituents, market cap, SID, T5, and group
@@ -85,20 +108,29 @@ cd /root/investowl/backend
      `profile.market_cap_basis`) and label the quarantined baseline as static
      reference data.
    - Current price, shares, and issuer-profile fields have IDX acquisition
-     paths; equivalent monthly beneficial-owner lots, investor-level T5, full
-     SID/composition history, and conglomerate memberships remain gaps.
+     paths. Monthly beneficial-owner lots, composition, Local/Foreign chart,
+     majorholder movements, and UBO are now staged from Exodus in
+     `ownership_staging`; the full-universe run is in progress.
+   - Investor-level T5, broad SID history, and the validated 29-group map remain
+     gaps. Composition is source-corrupt for some periods and is staged only
+     where internally valid. Chart has no foreign `<1%` or retail split.
    - Implement replacements incrementally only when the independent source is
      available and rights permit its use; keep unavailable fields explicitly
      unavailable rather than fabricating values.
    - Keep `ct_baseline` read-only and quarantined as a parity reference. It is
      not an input to signal generation.
 2. **Coverage gaps and operationalization**
-   - Expand T5 and monthly ownership coverage where lawful independent feeds
-     exist; retain explicit data-quality flags for gaps.
+   - Finish the full 1,005-ticker × 8-period run, then measure per-family
+     coverage/freshness from `backfill_state` and `ingest_runs`. Reconcile
+     full-universe holder aliases and review `CT_ONLY`/`EXO_ONLY` residuals.
+   - Expand T5 and SID only where lawful independent feeds exist; retain
+     explicit data-quality flags for gaps. Do not relabel majorholder as T5 or
+     UBO as the 29-group map.
    - Add focused regression tests for CT sort keys and continue periodic
      browser/API parity checks when the baseline or UI changes.
    - Document manual post-market-close ingestion and validation steps; do not
-     schedule `run_daily.sh` in cron.
+     schedule `run_daily.sh` in cron. Ownership runs inside the existing
+     backfill scripts and is non-fatal.
 
 The feature/code/UI parity scope above is considered implemented, subject to
 ongoing regression verification. Exact parity is bounded by the imported
@@ -109,6 +141,13 @@ baseline's coverage and the behavior of the current CT reference snapshot.
 ```bash
 cd /root/investowl/backend
 ./venv/bin/python -m pytest tests/test_ownership_pages.py -q
+./venv/bin/python -m pytest \
+  tests/test_ownership_backfill.py tests/test_ownership_staging.py \
+  tests/test_ownership_parity.py tests/test_ownership_sources.py -q
+./venv/bin/python scripts/backfill_ownership.py --report
+
+cd /root/SMtracker
+./venv/bin/python -m unittest tests.test_ownership_hook -v
 
 cd /root/investowl/frontend
 npm run build
