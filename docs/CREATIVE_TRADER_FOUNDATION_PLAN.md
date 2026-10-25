@@ -1,6 +1,6 @@
 # Creative Trader parity foundation
 
-Status: CT ownership and Explorer parity implemented; independent data-path migration remains in progress (2026-10-24).
+Status: CT ownership and Explorer parity implemented; independent data-path migration remains in progress — 15-ticker Exodus staging reconciles 30/30 exact, full backfill pending (2026-10-25).
 
 ## Goal
 

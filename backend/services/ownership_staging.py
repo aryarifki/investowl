@@ -12,10 +12,11 @@ from __future__ import annotations
 
 import json
 import re
+import unicodedata
 from datetime import date, datetime, timezone
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from typing import Any, Iterable, Sequence
+from typing import Any, Iterable, Mapping, Sequence
 from uuid import UUID, uuid4
 
 from psycopg2.extras import execute_values, register_uuid
@@ -91,10 +92,24 @@ CREATE TABLE IF NOT EXISTS {SCHEMA}.holders (
         REFERENCES {SCHEMA}.periods (ticker, report_date) ON DELETE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS {SCHEMA}.holder_aliases (
+    alias_norm TEXT PRIMARY KEY,
+    canonical_norm TEXT NOT NULL,
+    confidence NUMERIC(4, 3) NOT NULL DEFAULT 1.000
+        CHECK (confidence > 0 AND confidence <= 1),
+    reviewed_by TEXT NOT NULL,
+    notes TEXT,
+    source TEXT NOT NULL DEFAULT 'manual_review',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
 CREATE INDEX IF NOT EXISTS holders_investor_idx
     ON {SCHEMA}.holders (investor_id);
 CREATE INDEX IF NOT EXISTS holders_name_idx
     ON {SCHEMA}.holders (name);
+CREATE INDEX IF NOT EXISTS holder_aliases_canonical_idx
+    ON {SCHEMA}.holder_aliases (canonical_norm);
 CREATE INDEX IF NOT EXISTS periods_report_date_idx
     ON {SCHEMA}.periods (report_date);
 """
@@ -262,6 +277,252 @@ def load_payload_files(
         records.append(parsed)
 
     return records
+
+
+_LEGAL_PHRASES = (
+    re.compile(r"\bB\s+V\b"),
+    re.compile(r"\bS\s+A\b"),
+)
+_LEGAL_TOKENS = frozenset(
+    {
+        "PT",
+        "TBK",
+        "PERSERO",
+        "PERSEROAN",
+        "LTD",
+        "LIMITED",
+        "PTE",
+        "LLC",
+        "INC",
+        "INCORPORATED",
+        "CORP",
+        "CORPORATION",
+        "COMPANY",
+        "CO",
+        "PLC",
+        "AG",
+        "NV",
+        "BV",
+        "SA",
+        "IR",
+        "DR",
+    }
+)
+
+
+def normalize_holder_name(name: str) -> str:
+    """Normalize a holder name for CT/Exodus matching.
+
+    Legal forms and titles are removed because the two sources abbreviate them
+    differently. Substantive differences (custodian prefixes, short names,
+    former names) are handled explicitly in ``ALIAS_SEEDS``.
+    """
+    text = unicodedata.normalize("NFKD", str(name or ""))
+    text = text.encode("ascii", "ignore").decode("ascii")
+    text = text.upper().replace("&", " AND ")
+    text = re.sub(r"[^A-Z0-9]+", " ", text)
+    for pattern in _LEGAL_PHRASES:
+        text = pattern.sub(" ", text)
+    return " ".join(token for token in text.split() if token not in _LEGAL_TOKENS)
+
+
+# Reviewed name aliases from the Aug/Sep 2026 probe. Keep this list small and
+# evidence-based; normalization already removes legal forms and titles.
+#
+# ``alias_raw -> canonical_raw``. The table stores normalized keys, but raw
+# names are kept here so the mapping remains auditable.
+ALIAS_SEEDS: tuple[tuple[str, str, float, str], ...] = (
+    (
+        "SVF GT SUBCO SINGAPORE PTE LTD",
+        "SVF GT SUBCO",
+        1.0,
+        "GOTO: CT legal/country suffix vs Exodus short name; Aug/Sep 7.65 exact.",
+    ),
+    (
+        "UBS AG HONGKONG",
+        "UBS AG HONGKONG NON-TREATY OMNIBUS ACCOUNT",
+        0.95,
+        "GOTO: CT short custodian vs Exodus omnibus account; Aug/Sep 2.68 exact.",
+    ),
+    (
+        "TELEKOMUNIKASI SELULAR TELKOMSEL",
+        "TELEKOMUNIKASI SELULAR",
+        1.0,
+        "GOTO: CT adds the Telkomsel brand; Aug/Sep 1.99 exact.",
+    ),
+    (
+        "CAPRET SG PTE LTD",
+        "CAPRET",
+        1.0,
+        "GOTO: CT legal/country suffix vs Exodus short name; Aug/Sep 1.98 exact.",
+    ),
+    (
+        "ASTRA",
+        "ASTRA INTERNATIONAL TBK",
+        1.0,
+        "ASII/GOTO/HEAL: Exodus short name vs CT legal name; Exodus investor_id 1000000759.",
+    ),
+    (
+        "CITIBANK HONG KONG S A BHINNEKA HOLDINGS 22 LIMITED",
+        "BHINNEKA HOLDINGS",
+        0.95,
+        "GOTO: CT custodian string vs Exodus fund; Aug/Sep 1.43 exact.",
+    ),
+    (
+        "MORGAN STANLEY",
+        "MORGAN STANLEY AND CO LLC CLIENT ACCOUNT",
+        0.95,
+        "GOTO: Exodus investor_id 8832 vs CT client-account name; Sep 1.35 exact.",
+    ),
+    (
+        "CITIBANK NEW YORK S A ORBIS SICAV",
+        "ORBIS SICAV",
+        0.95,
+        "ASII: CT custodian string vs Exodus fund; Aug/Sep exact.",
+    ),
+    (
+        "BOS LTD S A ANBO HOLDINGS LIMITED",
+        "ANBO HOLDINGS",
+        0.95,
+        "BRPT: CT custodian string vs Exodus fund; Aug/Sep 1.31 exact.",
+    ),
+    (
+        "PERUSAHAAN PERSEROAN (PERSERO) PT DANANTARA ASSET MANAGEMENT",
+        "DANANTARA ASSET MANAGEMENT",
+        1.0,
+        "BBRI/BMRI/TLKM: Exodus legal name vs CT short name; exact. "
+        "Exodus investor_id differs by company (1000000286/1000004007).",
+    ),
+    (
+        "UNILEVER INDONESIA",
+        "UNILEVER INDONESIA HOLDING B V",
+        1.0,
+        "UNVR: Exodus short name vs CT legal name; Aug/Sep 84.99 exact.",
+    ),
+    (
+        "MEDCO ENERGI",
+        "MEDCO ENERGI INTERNASIONAL TBK",
+        1.0,
+        "AMMN: Exodus short name vs CT legal name; Aug/Sep 20.92 exact.",
+    ),
+    (
+        "SAJIR",
+        "SAJIR 9 LLC",
+        1.0,
+        "AMMN: Exodus short name vs CT 'Sajir 9 LLC'; Aug/Sep 5.10 exact.",
+    ),
+    (
+        "YULISAR K",
+        "YULISAR KHIAT",
+        1.0,
+        "HEAL: former name; Aug 993,800,666 and Sep 994,961,466 match CT/Exodus.",
+    ),
+    (
+        "B P SIMORANGKIR SPOG",
+        "BINSAR PARASIAN SIMORANGKIR",
+        1.0,
+        "HEAL: former/clinical name; 789,863,411 shares match.",
+    ),
+    (
+        "CS SG TRUST ACC CLIENT BINSAR PARASIAN SIMORANGKIR",
+        "BINSAR PARASIAN SIMORANGKIR",
+        1.0,
+        "HEAL: custodian prefix for the same beneficial holder; Sep 5.14 exact.",
+    ),
+    (
+        "MORGAN STANLEY SMITH BARNEY LLC S A MSSB LLC SECURITIES CLEARANCE",
+        "MSSB LLC SECURITIES CLEARANCE",
+        1.0,
+        "SSIA: CT long custodian string vs Exodus short name; Aug/Sep 3.28 exact.",
+    ),
+)
+
+
+def alias_rows(
+    reviewed_by: str = "manual",
+) -> list[tuple[str, str, Decimal, str, str, str]]:
+    """Return normalized, validated alias rows for the staging table."""
+    rows: list[tuple[str, str, Decimal, str, str, str]] = []
+    seen: dict[str, str] = {}
+    for alias_raw, canonical_raw, confidence, notes in ALIAS_SEEDS:
+        alias_norm = normalize_holder_name(alias_raw)
+        canonical_norm = normalize_holder_name(canonical_raw)
+        if not alias_norm or not canonical_norm:
+            raise ValueError(f"Alias/canonical kosong: {alias_raw!r} -> {canonical_raw!r}")
+        if alias_norm == canonical_norm:
+            # Normalization already handles this variant.
+            continue
+        if alias_norm in seen:
+            if seen[alias_norm] != canonical_norm:
+                raise ValueError(
+                    f"Alias {alias_norm!r} memiliki dua canonical: "
+                    f"{seen[alias_norm]!r} dan {canonical_norm!r}"
+                )
+            continue
+        seen[alias_norm] = canonical_norm
+        rows.append(
+            (
+                alias_norm,
+                canonical_norm,
+                Decimal(str(confidence)),
+                reviewed_by,
+                notes,
+                "manual_review",
+            )
+        )
+    for alias_norm, canonical_norm in seen.items():
+        if canonical_norm in seen:
+            raise ValueError(
+                f"Alias chain tidak didukung: {alias_norm} -> {canonical_norm} "
+                f"-> {seen[canonical_norm]}"
+            )
+    return rows
+
+
+def seed_holder_aliases(conn, *, reviewed_by: str = "manual") -> int:
+    """Upsert the reviewed alias seeds into ``ownership_staging``."""
+    ensure_schema(conn)
+    rows = alias_rows(reviewed_by)
+    if not rows:
+        return 0
+    with conn.cursor() as cur:
+        execute_values(
+            cur,
+            f"""
+            INSERT INTO {SCHEMA}.holder_aliases (
+                alias_norm, canonical_norm, confidence,
+                reviewed_by, notes, source
+            ) VALUES %s
+            ON CONFLICT (alias_norm) DO UPDATE SET
+                canonical_norm = EXCLUDED.canonical_norm,
+                confidence = EXCLUDED.confidence,
+                reviewed_by = EXCLUDED.reviewed_by,
+                notes = EXCLUDED.notes,
+                source = EXCLUDED.source,
+                updated_at = now()
+            """,
+            rows,
+            page_size=100,
+        )
+    conn.commit()
+    return len(rows)
+
+
+def load_alias_map(conn) -> dict[str, str]:
+    """Load ``alias_norm -> canonical_norm`` once for bulk reconciliation."""
+    with conn.cursor() as cur:
+        cur.execute(f"SELECT alias_norm, canonical_norm FROM {SCHEMA}.holder_aliases")
+        return dict(cur.fetchall())
+
+
+def canonical_holder_name(
+    name: str, alias_map: Mapping[str, str] | None = None
+) -> str:
+    """Normalize ``name`` and apply one reviewed alias hop, if present."""
+    normalized = normalize_holder_name(name)
+    if alias_map:
+        return alias_map.get(normalized, normalized)
+    return normalized
 
 
 def ensure_schema(conn) -> None:

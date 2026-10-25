@@ -251,9 +251,10 @@ Verified pieces in `/root/SMtracker`:
 | Category composition history | §5.3.3: `GET /emitten-metadata/shareholders/{symbol}/chart` → `legend[]` dated categories and `summary`, with a special token from `POST /emitten-metadata/shareholders/token` |
 | Ownership network / UBO | §5.8.3–5.8.6: `/insider/shareholding/ubo/...`, `/insider/shareholding/companies/{id}`, `/investors/{id}`, `/network?root_id=...` |
 
-Live read-only probe on 25 Oct 2026: both `composition` and `majorholder`
-returned **HTTP 401**. The stored token is present but expired/invalid, so
-`ensure_token_valid()` must run before any backfill. No data was written.
+An initial live read-only probe on 25 Oct 2026 returned **HTTP 401** for both
+`composition` and `majorholder`; the stored token was expired. It was renewed
+with `force_clean_session=False` and the staging ingest followed (see below).
+No production table was written.
 
 What this changes:
 
@@ -279,23 +280,34 @@ coverage for a sample of tickers and periods → add `ownership_periods` and
 against `ct_baseline` on overlapping months → expose read-only with explicit
 provenance. No signal, threshold, model, or scheduling change.
 
-### Probe result (25 Oct 2026)
+### Probe result and staging reconciliation (25 Oct 2026)
 
-The sample probe is documented in `docs/OWNERSHIP_EXODUS_PROBE.md`. In short:
-the token was renewed without clearing the browser session; all 10 tickers
-returned 5/5 periods (Feb–Sep 2026 available); BBCA's holder set matched 4/4
-exactly; Dwimuria's portfolio matched 6/6 exactly (BBCA, TOWR, SSIA, BELI, HEAL,
-WOOD); and 63 of 101 matched holder rows were within 0.01 percentage points.
-Residual differences (GOTO/Morgan Stanley, ASII/Astra, ADRO denominator,
-BRPT/Prajogo, BBCA/Government of Norway) are listed in the probe report.
+The sample probe is documented in `docs/OWNERSHIP_EXODUS_PROBE.md`. The token
+was renewed without clearing the browser session; all 10 tickers returned 5/5
+periods (Feb–Sep 2026 available); Dwimuria's portfolio matched 6/6 exactly
+(BBCA, TOWR, SSIA, BELI, HEAL, WOOD).
 
-CT's `sl_mei`/`sl_jun` are scripless holdings, not total shares; percentage plus
-Exodus' own scrip/scripless breakdown should be the parity surface. T5, SID, and
-the curated group map remain uncovered, and redistribution rights remain the
-legal gate.
+**Date correction:** CT's holder slots `mei`/`jun` are not May/June.
+`ct_baseline.snapshot_meta.meta` records `date_mei = 31 Agustus 2026` and
+`date_jun = 30 September 2026` (`month_prev=Agustus`, `month_curr=September`).
+The earlier "63 of 101 within 0.01" result compared the wrong periods and is
+superseded.
 
-A staging ingest now exists in the isolated `ownership_staging` schema: 15
-tickers × 8 periods (120 period rows, 955 holder rows), with Dwimuria's
-six-company portfolio matching CT exactly. It is not exposed through the API and
-does not touch the signal path. Details and the full-backfill gates are in
+After staging 15 tickers × 8 periods and applying 17 reviewed aliases:
+
+- **30/30 ticker-slot comparisons exact**, **240 matched holder rows**.
+- 0 percentage mismatches, 0 share mismatches, 0 CT-only, 0 Exodus-only.
+- GOTO/Morgan Stanley, ASII/Astra, ASII/Orbis, ADRO, and BRPT are resolved by
+  the date mapping; they are not data residuals.
+- CT's `sl` is scripless (BRPT confirms 18,082,521,875 scripless + 48,827,508,290
+  scrip = 66,910,030,165), but it can be 0 when `pct` > 0, so percentage remains
+  the primary gate.
+
+T5, SID, and the curated group map remain uncovered, and redistribution rights
+remain the legal gate.
+
+The isolated `ownership_staging` schema now contains 15 tickers × 8 periods
+(120 period rows, 955 holder rows), a reviewed `holder_aliases` table, and
+read-only reconciliation tooling. It is not exposed through the API and does not
+touch the signal path. Details and the full-backfill gates are in
 `docs/OWNERSHIP_STAGING.md`.

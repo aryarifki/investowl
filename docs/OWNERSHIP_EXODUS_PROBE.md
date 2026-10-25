@@ -46,48 +46,57 @@ monthly periods are available in total. Named holder counts ranged from 2 to
 period. Each holder carries `investor.id`, name, classification, location,
 scrip/scripless/total shares, percentage, `previous_shareholding`, and `change`.
 
-## Parity against `ct_baseline`
+## CT slot-date correction
 
-CT baseline contains 7,421 holder rows across 961 tickers, but only May and June
-snapshots (`pct_mei`, `pct_jun`). The probe can therefore be compared directly
-on those two months only.
+The CT holder table uses legacy keys `mei`/`jun`, but they are **not** May/June.
+`ct_baseline.snapshot_meta.meta` records:
 
-- **Exact holder set:** BBCA matches 4/4 in both May and June, including names,
-  percentages, scrip/scripless, and `investor.id`.
-- **Fuzzy name matching** (normalized names, threshold 0.82): 101 of 134 CT rows
-  matched. 33 CT rows and 32 Exodus rows remained unmatched, mostly aliases
-  such as `Astra International Tbk` ↔ `ASTRA`,
-  `Citibank New York S A Orbis Sicav` ↔ `ORBIS SICAV`, and
-  `PERUSAHAAN PERSEROAN (PERSERO) PT DANANTARA ASSET MANAGEMENT` ↔
-  `Danantara Asset Management`.
-- **Percentage delta** on matched rows: median 0.0000, 63/101 within 0.01,
-  95th percentile 0.19, maximum 4.10 (GOTO, see residual list).
-- **CT share basis:** `sl_mei`/`sl_jun` are **scripless** holdings, not total
-  shares. Dwimuria's portfolio proves it: TOWR `sl_jun` 4,401,224,985 equals
-  Exodus scripless; BBCA is scrip-only so CT stores 0 despite 67.73B total.
+- `date_mei`: **31 Agustus 2026**
+- `date_jun`: **30 September 2026**
+- `month_prev`: Agustus; `month_curr`: September
+
+The `pct_months` labels are misleading. The earlier pass compared `mei`/`jun`
+against 2026-05-29/2026-06-30 and produced phantom residuals. All comparisons
+below resolve the slots through metadata: `mei` → 2026-08-31, `jun` →
+2026-09-30.
+
+## Parity against `ct_baseline` (15 staged tickers, Aug/Sep)
+
+- **Coverage:** 15 tickers × 2 slots = **30 ticker-slot comparisons**, covering
+  **240 matched holder rows**.
+- **Exact result:** 0 percentage mismatches (tolerance 0.011 pp), 0 share
+  mismatches (CT `sl` vs Exodus `scripless`, tolerance 1 share), 0 CT-only,
+  0 Exodus-only, and 0 duplicate canonical rows.
+- **Aliases:** 17 reviewed entries in `ownership_staging.holder_aliases`
+  normalize legal forms, custodian prefixes, short names, and two HEAL name
+  changes. See `docs/OWNERSHIP_STAGING.md`.
 - **Investor portfolio:** Dwimuria 6/6 tickers exact — BBCA 54.94, TOWR 19.95,
   SSIA 10.24, BELI 4.76, HEAL 3.64, WOOD 1.09.
+- **CT share basis:** `sl_mei`/`sl_jun` are **scripless** holdings, not total
+  shares. TOWR's `sl_jun` equals Exodus scripless; BBCA is scrip-only so CT
+  stores 0 despite 67.73B total. BRPT confirms the split from July: CT `sl` is
+  scripless 18,082,521,875, while Exodus total 66,910,030,165 includes
+  48,827,508,290 scrip.
 - **UBO is a different concept:** BBCA UBO is Robert Budi Hartono 55% via
   Dwimuria; BBRI UBO is Hery Gunardi 1% via Negara RI. It does not reproduce
   CT's named >1% holder list.
 
-## Residual discrepancies
+## Resolved residuals
 
-| Case | CT | Exodus | Assessment |
-|---|---|---|---|
-| GOTO `Morgan Stanley And Co International PLC` | 5.36% / 63.79B | 1.26% / 15.01B | CT also has a second Morgan Stanley row (1.35% / 16.09B). Not reconciled; likely entity split, nominee aggregation, or stale CT. |
-| ASII `Astra International Tbk` | 1.97% / 795.96M | `ASTRA` 1.39% / 563.49M | Same name family, different shares. Not a naming issue. |
-| ASII `Citibank ... Orbis Sicav` | 1.25% / 506.31M | `ORBIS SICAV` 1.44% / 581.08M | Alias is clear; shares still differ. |
-| ADRO `Adaro Strategic Investments` | 48.77% | 47.79% | Shares identical (14,045,425,500); denominator/total-share basis differs. |
-| AMMN `Maybank Sekuritas ... Registrar`, `Pesona Sukses Cemerlang` | 1.16 / 4.89 | 1.35 / 4.70 | 0.19 pp deltas; shares differ. |
-| BRPT `Prajogo Pangestu` | 18.08B | 66.91B (scripless) | Unexplained; CT value is stable across May/June. |
-| BBCA `Government of Norway` | absent | 1.01% (1.242B scripless) in May | CT threshold/rounding or filter excluded it; not a source gap. |
-| TLKM `The Prudential Assurance Company Limited` | 1.27% | `THE PRUDENTIAL ASSURANCE COMPANY` 1.02% | Alias plus share difference. |
+| Case | Resolution |
+|---|---|
+| GOTO `Morgan Stanley And Co International PLC` | CT `mei`/`jun` are Exodus 2026-08-31/2026-09-30: 4.57% / 54,433,645,448 and 5.36% / 63,788,060,674. The second CT row (1.35% / 16,086,695,210) maps to Exodus `MORGAN STANLEY` (`investor_id` 8832). Both exact. |
+| ASII `Astra International Tbk` | CT Aug 1.54% / 622,089,300 and Sep 1.97% / 795,956,100 = Exodus Aug/Sep. Alias `ASTRA` ↔ `ASTRA INTERNATIONAL`. Exact. |
+| ASII `Citibank ... Orbis Sicav` | CT Aug 1.31% / 528,960,239 and Sep 1.25% / 506,310,643 = Exodus Aug/Sep. Custodian alias to `ORBIS SICAV`. Exact. |
+| ADRO `Adaro Strategic Investments` | CT Aug/Sep 48.77% / 14,045,425,500 = Exodus Jul–Sep after the 13 Jul capital reduction. June 47.79% was a wrong-period comparison; shares were always 14,045,425,500. Exact. |
+| AMMN Maybank/Pesona | The old 0.19 pp deltas were a May/June artifact. Aug/Sep are 9/9 and 10/10 exact. |
+| BRPT `Prajogo Pangestu` | CT `sl` = scripless 18,082,521,875; Exodus total includes 48,827,508,290 scrip. Percentage 71.37% and scripless exact from July onward. Not an anomaly. |
+| BBCA `Government of Norway` | Not present in the four Aug/Sep rows on either side; the old row was a May-only observation. |
+| TLKM `The Prudential Assurance Company Limited` | Aug/Sep exact (1.16%/1.27%) after legal-suffix normalization; the old 1.02% was June, not September. |
 
-These are reconciliation items, not blockers: the holder identity, period, and
-percentage families are present. Percentage comparisons should use a single
-agreed denominator, because ADRO shows that the same share count can produce a
-different percentage when total shares differ.
+The monthly holder family is therefore **exact on the 15-ticker sample** when
+the CT slot dates and reviewed aliases are applied. The remaining parity work is
+coverage (full universe), not a known holder-level residual.
 
 ## Not covered
 
@@ -104,40 +113,39 @@ different percentage when total shares differ.
   feed. Permission must be confirmed before storing beyond local analysis or
   exposing it through InvestOwl.
 
-## Proposed ingestion (not implemented)
+## Implemented staging (not yet exposed)
 
-Minimal schema, keyed by source identity:
+The staging ingest is implemented in the isolated `ownership_staging` schema:
 
-- `ownership_periods(ticker, report_date, total_shares, source, as_of, fetched_at)`
-- `ownership_holders(ticker, report_date, investor_id, name, pct, shares, scrip, scripless, classification, location, previous_shares, change, source, fetched_at)`
-- `holder_aliases(alias_norm, canonical_norm, confidence, reviewed_by)`
-- `holder_movements(ticker, investor_id, movement_date, action, previous_shares, current_shares, source, fetched_at)`
+- `periods`, `holders`, `ingest_runs`, and `holder_aliases`.
+- 15 tickers × 8 periods = 120 period rows and 955 holder rows.
+- 17 reviewed aliases; resolver and read-only reconciliation CLI.
+- Reconciliation: 30/30 ticker-slot comparisons exact, 240 matched rows, zero
+  percentage/share mismatches and zero unmatched canonical rows.
 
-Backfill: Feb–Sep 2026 (8 periods) × 961 tickers, with `/emitten/{symbol}/info`
-for `company_id` mapping. At 60 requests/minute this is roughly 2.4 hours and is
-resumable per ticker/period.
+Backfill target: Feb–Sep 2026 (8 periods) × 961 CT tickers, with
+`/emitten/{symbol}/info` for `company_id` mapping. At 60 requests/minute this is
+roughly 2.4 hours and is resumable per ticker/period. It has **not** been run for
+the full universe.
 
 Migration gates:
 
-1. Coverage: at least 95% of target tickers have all 8 periods.
-2. Identity: at least 95% of CT holder rows match after reviewed alias mapping.
-3. Percentage: at least 95% within 0.01 using a single denominator, excluding
-   the documented residuals above.
-4. Isolation: read-only API first; no signal, threshold, model, retraining, or
-   scheduler change.
+1. Coverage: full-universe backfill (961 tickers × 8 periods) — **open**;
+   sample 15/15 tickers have 8/8 periods.
+2. Identity: reviewed alias mapping — **sample 240/240 matched**; full
+   universe open.
+3. Percentage/shares: — **sample 0 mismatches**; full universe open.
+4. Isolation: **satisfied** — staging only; no API, signal, threshold, model,
+   retraining, or scheduler change.
 
 ## Verdict
 
-The monthly holder family is **technically replaceable** through the existing
-Exodus client. The investor-portfolio family is already exact for the sampled
-investor. CT's share columns are scripless and partly stale, so percentage plus
-Exodus' own share breakdown should be the parity surface. T5, SID, and the
-curated group map remain without an equivalent source, and redistribution
-rights remain the legal gate.
+The monthly holder family is **verified exact on the 15-ticker Aug/Sep sample**
+through the existing Exodus client. The investor-portfolio family is exact for
+the sampled investor. CT's share columns are scripless and can be zero even when
+pct is non-zero, so percentage plus Exodus' scrip/scripless breakdown is the
+parity surface. T5, SID, and the curated group map remain without an equivalent
+source, and redistribution rights remain the legal gate.
 
-## Staging ingest
-
-The staging ingest is now implemented in the isolated `ownership_staging`
-schema: 15 tickers × 8 periods, 120 period rows and 955 holder rows, including
-Dwimuria's six-company portfolio. See `docs/OWNERSHIP_STAGING.md`. It remains
-staging-only; no API, signal, threshold, model, or scheduler wiring.
+Details of the staging schema, alias table, and reconciliation CLI are in
+`docs/OWNERSHIP_STAGING.md`.
