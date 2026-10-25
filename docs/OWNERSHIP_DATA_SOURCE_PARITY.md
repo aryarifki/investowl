@@ -293,3 +293,9 @@ CT's `sl_mei`/`sl_jun` are scripless holdings, not total shares; percentage plus
 Exodus' own scrip/scripless breakdown should be the parity surface. T5, SID, and
 the curated group map remain uncovered, and redistribution rights remain the
 legal gate.
+
+A staging ingest now exists in the isolated `ownership_staging` schema: 15
+tickers × 8 periods (120 period rows, 955 holder rows), with Dwimuria's
+six-company portfolio matching CT exactly. It is not exposed through the API and
+does not touch the signal path. Details and the full-backfill gates are in
+`docs/OWNERSHIP_STAGING.md`.

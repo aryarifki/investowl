@@ -134,3 +134,10 @@ investor. CT's share columns are scripless and partly stale, so percentage plus
 Exodus' own share breakdown should be the parity surface. T5, SID, and the
 curated group map remain without an equivalent source, and redistribution
 rights remain the legal gate.
+
+## Staging ingest
+
+The staging ingest is now implemented in the isolated `ownership_staging`
+schema: 15 tickers × 8 periods, 120 period rows and 955 holder rows, including
+Dwimuria's six-company portfolio. See `docs/OWNERSHIP_STAGING.md`. It remains
+staging-only; no API, signal, threshold, model, or scheduler wiring.
