@@ -169,8 +169,8 @@ All five families are staged with `source`, `batch_id`, and `fetched_at` (and
 selection, `--dry-run`, `--report`, `--json`, resume state, idempotent
 replacement, and a shared rate limit. The five-ticker latest-period and
 ten-ticker/eight-period samples completed with zero failures; the full
-1,005-ticker × 8-period run was launched on 25 Oct 2026 at 12:25 and is in
-progress.
+1,005-ticker × 8-period run was launched on 25 Oct 2026 at 12:25 and stopped at
+110/1005 for deployment. It is resumable.
 
 ## Not covered
 
@@ -203,8 +203,8 @@ The staging ingest is implemented in the isolated `ownership_staging` schema:
 - Live samples: five tickers/latest period and ten tickers/eight periods, zero
   failures across all six families.
 - Full run: 1,005 tickers × 8 periods, launched 25 Oct 2026 12:25 at 60
-  requests/minute; resumable per family/ticker/period. It was still running when
-  this document was updated.
+  requests/minute; resumable per family/ticker/period. It was stopped at
+  110/1005 on 25 Oct 2026 for deployment, not because of a failure.
 
 The dedicated CLI is `backend/scripts/backfill_ownership.py`; run it with
 `/root/SMtracker/venv/bin/python3` for Playwright/`curl_cffi` token renewal. It

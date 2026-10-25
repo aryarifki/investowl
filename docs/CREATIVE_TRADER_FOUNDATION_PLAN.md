@@ -3,7 +3,8 @@
 Status: CT ownership and Explorer parity implemented; independent ownership
 staging and a dedicated backfill are implemented — the 15-ticker holder sample
 reconciles 30/30 exact, the five-ticker chart `Foreign` series matches CT
-`pct_asing`, and the full-universe run is in progress (2026-10-25).
+`pct_asing`, and the full-universe run is paused at 110/1005 (resumable,
+2026-10-25).
 
 ## Goal
 
@@ -110,7 +111,8 @@ cd /root/investowl/backend
    - Current price, shares, and issuer-profile fields have IDX acquisition
      paths. Monthly beneficial-owner lots, composition, Local/Foreign chart,
      majorholder movements, and UBO are now staged from Exodus in
-     `ownership_staging`; the full-universe run is in progress.
+     `ownership_staging`; the full-universe run is paused at 110/1005 and is
+     resumable.
    - Investor-level T5, broad SID history, and the validated 29-group map remain
      gaps. Composition is source-corrupt for some periods and is staged only
      where internally valid. Chart has no foreign `<1%` or retail split.

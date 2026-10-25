@@ -3,8 +3,11 @@
 Status: implemented and live-verified on samples. The dedicated backfill writes
 only to the isolated `ownership_staging` schema. It is not exposed through the
 API, not imported by the signal path, and not used by the scheduler. The
-full-universe run was launched on 25 Oct 2026 at 12:25 and was still running when
-this document was updated.
+full-universe run was launched on 25 Oct 2026 at 12:25 and stopped at
+**110/1005** on the same day so the application could be rebuilt and restarted.
+It is resumable. At the pause, 119 tickers had some state: 982 holder periods,
+7,135 holder rows, 413 valid composition periods, 110 UBO snapshots, and 31
+reviewed aliases.
 
 ## Scope
 
@@ -20,7 +23,7 @@ It stages six source-backed families:
 | Family | Exodus endpoint | Staged table(s) | CT use | Status |
 |---|---|---|---|---|
 | `company_meta` | `GET /emitten/{symbol}/info` | `company_meta` | Issuer/sector/company-id mapping | Live-verified |
-| `holders` | `GET /insider/shareholding/companies/{company_id}?report_date=YYYY-MM-DD` | `periods`, `holders` | Monthly named >1% holder lots/percentages | Exact on the 15-ticker Aug/Sep sample; full run in progress |
+| `holders` | `GET /insider/shareholding/companies/{company_id}?report_date=YYYY-MM-DD` | `periods`, `holders` | Monthly named >1% holder lots/percentages | Exact on the 15-ticker Aug/Sep sample; 119 tickers fetched before the pause; resumable |
 | `composition` | `GET /insider/shareholding/composition/companies/{symbol}` | `composition_periods`, `composition_items` | Category + named-holder composition history | Partial: valid periods only; see below |
 | `chart` | `GET /emitten-metadata/shareholders/{symbol}/chart` | `ownership_chart_snapshots`, `ownership_chart_points` | Foreign/local aggregate history | Foreign matches CT `pct_asing`; no `<1%`/retail split |
 | `majorholder` | `GET /insider/company/majorholder?symbol=...` | `majorholder_movements` | Dated holder movements | Available, but **not T5** |
@@ -179,8 +182,8 @@ lazily so the report does not require SMtracker dependencies.
   composition, majorholder, and UBO writes are likewise replaced per key. A
   re-run is idempotent.
 - The shared Stockbit rate limiter is used for every request. HTTP 429 is
-  retried with backoff by the shared client. The full run uses 60 requests/minute
-  by default.
+  retried with backoff by the shared client. The full run used 60 requests/minute
+  and was stopped at 110/1005; the same command resumes from state.
 
 ## Composition validation
 
@@ -305,11 +308,79 @@ unavailable. `Local`/`Foreign` are the only categories.
 - `SMtracker/tests/test_ownership_hook.py` — command construction, disabled
   flag, missing script, failing script, success path: **7 passed**.
 
+## Stopping, resuming, and deployment
+
+The run commits per ticker/period and records `backfill_state`, so a graceful
+`SIGTERM` is safe. It was stopped on 25 Oct 2026 at `[110/1005]` for the
+application rebuild; the PID file still names the old process, but the process is
+gone. Always confirm with `pgrep -af backfill_ownership.py` before resuming.
+
+```bash
+cd /root/investowl/backend
+
+# Status and plan (no API requests)
+./venv/bin/python scripts/backfill_ownership.py --report
+./venv/bin/python scripts/backfill_ownership.py --universe ct --periods all \
+  --families all --dry-run
+
+# Resume the same full run; skips ok state, retries partial/failed rows
+/root/SMtracker/venv/bin/python scripts/backfill_ownership.py \
+  --universe ct --periods all --families all \
+  --majorholder-pages 0 --rate-limit 60 --json
+
+# Retry only UBO failures after the empty-date fix
+/root/SMtracker/venv/bin/python scripts/backfill_ownership.py \
+  --universe ct --periods latest --families ubo \
+  --max-age-hours -1 --rate-limit 60 --json
+
+# Stop gracefully
+kill -TERM "$(cat /root/SMtracker/debug/ownership_full_20261025.pid)"
+```
+
+Run the CLI with `/root/SMtracker/venv/bin/python3` when Playwright/`curl_cffi`
+token renewal is needed. Do not run two backfills concurrently.
+
+After a code or documentation release:
+
+```bash
+cd /root/investowl/backend
+./venv/bin/python -m pytest tests/test_ownership_backfill.py \
+  tests/test_ownership_staging.py tests/test_ownership_parity.py \
+  tests/test_ownership_sources.py -q
+
+cd /root/investowl/frontend
+npm run build
+
+systemctl restart investowl-backend investowl-frontend
+systemctl is-active investowl-backend investowl-frontend
+```
+
+The ownership schema is not imported by the API or the signal path, so restarting
+the backend is a deployment hygiene step, not a data migration.
+
 ## Current coverage and gaps
 
-The full-universe run is the remaining coverage step. Until it completes, the
-sample is exact but market-wide coverage is not yet measured. The run is
-resumable; a second invocation skips `ok` state and retries `partial` rows.
+The full-universe run is the remaining coverage step. It was stopped at
+**110/1005** on 25 Oct 2026 for deployment, not because of a failure. The sample
+is exact, but market-wide coverage is not yet measured. The run is resumable; a
+second invocation skips `ok` state and retries `partial`/`failed` rows.
+
+Pause snapshot:
+
+| Family | State at pause |
+|---|---|
+| Company metadata | 119 `ok` |
+| Named holders | 904 `ok`, 29 `no_data`; 982 periods, 7,135 holder rows |
+| Composition | 1 `ok`, 103 `partial`, 14 `no_data`; 413 valid periods, 6,758 items |
+| Chart | 118 `ok`; 3,048 points |
+| Majorholder | 70 `ok`, 62 `no_data`; 1,011 movements |
+| UBO | 110 `ok`, 8 `failed` (empty-date responses from the old code); 210 owners |
+| Aliases | 31 reviewed one-to-one aliases |
+
+The 8 UBO failures are not source gaps: the old process treated an empty
+`from_report_date`/`to_report_date` response as an error. Retry them with the
+`--max-age-hours -1` command above before judging UBO coverage.
+
 
 Known gaps:
 
@@ -331,7 +402,7 @@ Known gaps:
 
 ## Next
 
-1. Let the full 1,005-ticker × 8-period run finish; monitor
+1. Resume the full 1,005-ticker × 8-period run from the command above; monitor
    `/root/SMtracker/debug/ownership_full_20261025.log` and the failure count.
 2. Run `scripts/reconcile_ct_holders.py` against the full staging set; review
    `CT_ONLY`/`EXO_ONLY` residuals and add only evidence-backed aliases.

@@ -256,6 +256,43 @@ flowchart TD
    npm run build
    npm run start
    ```
+   Untuk deployment systemd di server ini:
+   ```bash
+   systemctl restart investowl-backend investowl-frontend
+   systemctl is-active investowl-backend investowl-frontend
+   ```
+
+---
+
+### 4. Backfill Ownership (Staging Internal)
+
+Jalur ownership adalah riset internal, bukan fitur pengguna. Data hanya ditulis ke
+schema `ownership_staging`; tidak diekspos melalui API, tidak dipakai oleh jalur
+sinyal, dan `ct_baseline` tetap read-only. Hak redistribusi Stockbit belum
+dikonfirmasi, jadi jangan menampilkan data turunan ke pengguna.
+
+```bash
+cd /root/investowl/backend
+
+# Status dan rencana (tanpa request API)
+./venv/bin/python scripts/backfill_ownership.py --report
+./venv/bin/python scripts/backfill_ownership.py --universe ct --periods all \
+  --families all --dry-run
+
+# Resume full run (idempoten; melewati state ok, mengulang partial/failed)
+/root/SMtracker/venv/bin/python scripts/backfill_ownership.py \
+  --universe ct --periods all --families all \
+  --majorholder-pages 0 --rate-limit 60 --json
+```
+
+Full run saat ini **dijeda di 110/1005** dan dapat dilanjutkan. Gunakan
+`/root/SMtracker/venv/bin/python3` bila Playwright/`curl_cffi` diperlukan untuk
+renewal token. Jangan menjalankan dua backfill bersamaan.
+
+Runbook lengkap, snapshot coverage, retry UBO, dan daftar gap ada di
+[`docs/OWNERSHIP_STAGING.md`](./docs/OWNERSHIP_STAGING.md). Integrasi hook
+non-fatal di SMtracker dijelaskan di
+`SMtracker/docs/OWNERSHIP_BACKFILL_INTEGRATION.md` (repo SMtracker).
 
 ---
 
@@ -530,6 +567,14 @@ tests/test_shareholders.py ....                                          [ 95%]
 tests/test_signal_terminal.py ...                                        [100%]
 
 ================== 61 passed, 2 warnings in 80.73s (100% green) ==================
+```
+
+Suite ownership dijalankan terpisah (28 tes pada empat modul):
+```bash
+cd backend
+./venv/bin/python -m pytest tests/test_ownership_backfill.py \
+  tests/test_ownership_staging.py tests/test_ownership_parity.py \
+  tests/test_ownership_sources.py -q
 ```
 
 ### 2. Memverifikasi Build Frontend
