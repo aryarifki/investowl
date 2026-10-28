@@ -1,13 +1,19 @@
-# The Investowl
+<div align="center">
+  <img src="frontend/public/logo.png" alt="The Investowl Logo" width="180" />
 
-[![Next.js 16](https://img.shields.io/badge/Frontend-Next.js%2016%20Turbopack-000000?style=flat-square&logo=next.js)](https://nextjs.org/)
-[![FastAPI](https://img.shields.io/badge/Backend-FastAPI%200.115+-009688?style=flat-square&logo=fastapi)](https://fastapi.tiangolo.com/)
-[![Python 3.10+](https://img.shields.io/badge/Python-3.10%20%7C%203.11-3776AB?style=flat-square&logo=python)](https://python.org/)
-[![PostgreSQL](https://img.shields.io/badge/Database-PostgreSQL-336791?style=flat-square&logo=postgresql)](https://www.postgresql.org/)
-[![Redis](https://img.shields.io/badge/Cache-Redis-DC382D?style=flat-square&logo=redis)](https://redis.io/)
-[![Tailwind CSS v4](https://img.shields.io/badge/Styling-Tailwind%20CSS%20v4-38B2AC?style=flat-square&logo=tailwind-css)](https://tailwindcss.com/)
-[![Tests](https://img.shields.io/badge/Tests-61%20Passed-brightgreen?style=flat-square&logo=pytest)](https://docs.pytest.org/)
-[![Telegram Community](https://img.shields.io/badge/Telegram-@theinvestowl__id-2CA5E0?style=flat-square&logo=telegram)](https://t.me/theinvestowl_id)
+  # The Investowl
+
+  **Platform Analitik Kuantitatif Pasar Modal & Smart Money Flow (IDX)**
+
+  [![Next.js 16](https://img.shields.io/badge/Frontend-Next.js%2016%20Turbopack-000000?style=flat-square&logo=next.js)](https://nextjs.org/)
+  [![FastAPI](https://img.shields.io/badge/Backend-FastAPI%200.115+-009688?style=flat-square&logo=fastapi)](https://fastapi.tiangolo.com/)
+  [![Python 3.10+](https://img.shields.io/badge/Python-3.10%20%7C%203.11-3776AB?style=flat-square&logo=python)](https://python.org/)
+  [![PostgreSQL](https://img.shields.io/badge/Database-PostgreSQL-336791?style=flat-square&logo=postgresql)](https://www.postgresql.org/)
+  [![Redis](https://img.shields.io/badge/Cache-Redis-DC382D?style=flat-square&logo=redis)](https://redis.io/)
+  [![Tailwind CSS v4](https://img.shields.io/badge/Styling-Tailwind%20CSS%20v4-38B2AC?style=flat-square&logo=tailwind-css)](https://tailwindcss.com/)
+  [![Tests](https://img.shields.io/badge/Tests-61%20Passed-brightgreen?style=flat-square&logo=pytest)](https://docs.pytest.org/)
+  [![Telegram Community](https://img.shields.io/badge/Telegram-@theinvestowl__id-2CA5E0?style=flat-square&logo=telegram)](https://t.me/theinvestowl_id)
+</div>
 
 **Re-Tracker (The Investowl)** adalah platform analitik kuantitatif pasar modal tingkat lanjut (*Institutional Grade*) yang dirancang khusus untuk menganalisis **Bandarmologi (Smart Money Flow)** dan **Foreign Flow** pada saham-saham Bursa Efek Indonesia (IDX).
 
@@ -264,12 +270,14 @@ flowchart TD
 
 ---
 
-### 4. Backfill Ownership (Staging Internal)
+### 4. Backfill & Pipeline Ownership (KSEI & IDX)
 
-Jalur ownership adalah riset internal, bukan fitur pengguna. Data hanya ditulis ke
-schema `ownership_staging`; tidak diekspos melalui API, tidak dipakai oleh jalur
-sinyal, dan `ct_baseline` tetap read-only. Hak redistribusi Stockbit belum
-dikonfirmasi, jadi jangan menampilkan data turunan ke pengguna.
+Jalur ownership telah diintegrasikan sebagai fitur resmi di InvestOwl yang ditenagai
+oleh data publik resmi KSEI (Balancepos & Statis Efek) serta IDX BAE Announcements. Data
+disimpan di schema `ownership_staging` dan diekspos melalui API (`/api/ownership/...`)
+untuk menyajikan data komposisi pemegang saham, SID bulanan, dan pergerakan investor >1%
+di frontend pengguna, sementara `ct_baseline` dipertahankan sebagai referensi pembanding.
+Data ownership tetap terisolasi dari jalur evaluasi sinyal kuantitatif bursa.
 
 ```bash
 cd /root/investowl/backend
