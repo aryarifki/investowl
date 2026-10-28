@@ -25,8 +25,8 @@ export const metadata: Metadata = {
     title: "InvestOwl",
   },
   icons: {
-    icon: "/logo.png",
-    apple: "/apple-touch-icon.png",
+    icon: "/logo-v2.png",
+    apple: "/apple-touch-icon-v2.png",
   },
 };
 

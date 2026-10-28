@@ -24,7 +24,7 @@ export default function LoginPage() {
           <div className="flex flex-col items-center text-center mb-8 mt-2">
             <div className="w-18 h-18 sm:w-20 sm:h-20 mb-4 relative flex items-center justify-center rounded-2xl bg-[var(--md-sys-color-surface-container-high)]/60 dark:bg-white/[0.08] border border-[var(--md-sys-color-outline-variant)]/60 dark:border-white/15 p-2 shadow-xs">
               <Image
-                src="/logo.png"
+                src="/logo-v2.png"
                 alt="The Investowl Logo"
                 fill
                 sizes="80px"

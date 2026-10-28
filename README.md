@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="frontend/public/logo.png" alt="The Investowl Logo" width="180" />
+  <img src="frontend/public/logo-v2.png" alt="The Investowl Logo" width="180" />
 
   # The Investowl
 

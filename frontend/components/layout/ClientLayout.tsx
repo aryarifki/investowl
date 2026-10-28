@@ -59,7 +59,7 @@ export default function ClientLayout({ children }: { children: React.ReactNode }
             <Link href="/" className="flex items-center gap-2.5 group">
               <div className="w-8.5 h-8.5 relative flex-shrink-0 flex items-center justify-center rounded-xl bg-[var(--md-sys-color-surface-container-high)]/70 dark:bg-white/[0.08] border border-[var(--md-sys-color-outline-variant)]/60 dark:border-white/15 p-1 shadow-2xs group-hover:border-[var(--md-sys-color-primary)]/60 transition-all">
                 <Image
-                  src="/logo.png"
+                  src="/logo-v2.png"
                   alt="Investowl Logo"
                   fill
                   sizes="34px"
