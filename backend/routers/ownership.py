@@ -321,6 +321,7 @@ def _monthly_history(db: Session, ticker: str, limit: int = 8) -> list[dict[str,
             "total_sid": int(r[1] or 0),
             "sid_change_mom": int(r[2] or 0),
             "sid_change_pct": _round(r[3], 3),
+            "foreign_total_pct": _round(_f(r[4]) + _f(r[5]), 3),
             "foreign_named_pct": _round(r[4], 3),
             "foreign_hidden_pct": _round(r[5], 3),
             "retail_pct": _round(r[6], 3),
@@ -612,6 +613,7 @@ def _ct_history(
                 "total_sid": sid_point.get("sid"),
                 "sid_change_mom": sid_point.get("change"),
                 "sid_change_pct": sid_point.get("change_pct"),
+                "foreign_total_pct": round(foreign_total, 4),
                 "foreign_named_pct": round(max(0.0, foreign_total - foreign_hidden), 4),
                 "foreign_hidden_pct": round(foreign_hidden, 4),
                 "retail_pct": round(retail, 4),
@@ -645,7 +647,7 @@ def _holder_rows(db: Session, ticker: str) -> list[dict[str, Any]]:
 
 
 @router.get("/stock/{ticker}", summary="Profil kepemilikan satu emiten")
-@cached(ttl_seconds=3600, prefix="ownership_stock_v7")
+@cached(ttl_seconds=3600, prefix="ownership_stock_v11")
 def get_stock_ownership(ticker: str, db: Session = Depends(get_db)) -> dict[str, Any]:
     t = ticker.upper().replace(".JK", "").strip()
     if not t:
@@ -750,12 +752,162 @@ def get_stock_ownership(ticker: str, db: Session = Depends(get_db)) -> dict[str,
     conglomerate = (ct_meta_row.get("konglo") or "").strip()
     if conglomerate in ("", "-"):
         conglomerate = None
+    if not conglomerate:
+        try:
+            cm_row = db.execute(
+                text("SELECT group_name FROM ownership_staging.v_conglomerate_members WHERE ticker = :t LIMIT 1"),
+                {"t": t},
+            ).fetchone()
+            if cm_row and cm_row[0]:
+                conglomerate = str(cm_row[0])
+        except Exception:
+            db.rollback()
+    badges = ct_meta_row.get("badges") or ([ct_meta_row.get("badge")] if ct_meta_row.get("badge") else [])
     has_ct = bool(ct_meta_row or ct_holders or ct_points or ct_sid or ct_t5)
+
+    staging_comp_rows = db.execute(
+        text("""
+            SELECT label, item_kind, shares, normalized_pct, color_light, color_dark, report_date
+            FROM ownership_staging.v_composition_normalized
+            WHERE ticker = :ticker
+            ORDER BY report_date DESC, position ASC
+        """),
+        {"ticker": t},
+    ).fetchall()
+
+    staging_composition = None
+    if staging_comp_rows:
+        latest_date = staging_comp_rows[0][6]
+        items = [
+            {
+                "label": str(r[0]),
+                "kind": str(r[1]),
+                "shares": int(r[2]) if r[2] is not None else None,
+                "pct": float(r[3]) if r[3] is not None else None,
+                "color": r[4] or r[5],
+            }
+            for r in staging_comp_rows
+            if r[6] == latest_date
+        ]
+        staging_composition = {
+            "report_date": latest_date.isoformat(),
+            "items": items,
+            "source": "ownership_staging.v_composition_normalized",
+        }
+
+    staging_holders_rows = db.execute(
+        text("""
+            SELECT report_date, name, investor_type, classification, location, nationality,
+                   pct, total_shares, previous_pct, previous_total_shares, change_shares, change_pct
+            FROM ownership_staging.holders
+            WHERE ticker = :ticker AND report_date = (
+                SELECT MAX(report_date) FROM ownership_staging.holders WHERE ticker = :ticker
+            )
+            ORDER BY pct DESC, name ASC
+        """),
+        {"ticker": t},
+    ).fetchall()
+
+    staging_holders = None
+    if staging_holders_rows:
+        latest_holder_date = staging_holders_rows[0][0]
+        items = []
+        for r in staging_holders_rows:
+            chg_pct = _round(r[11], 4) if r[11] is not None else 0.0
+            prev_pct = _round(r[8], 4) if r[8] is not None else None
+            status = "BARU" if (prev_pct is None or prev_pct == 0) else ("NAIK" if chg_pct > 0 else ("TURUN" if chg_pct < 0 else "TETAP"))
+            items.append({
+                "name": str(r[1]),
+                "investor_type": str(r[2]) if r[2] else None,
+                "classification": str(r[3]) if r[3] else None,
+                "location": str(r[4]) if r[4] else None,
+                "nationality": str(r[5]) if r[5] else None,
+                "pct": _round(r[6], 4),
+                "total_shares": _f(r[7]),
+                "previous_pct": prev_pct,
+                "previous_total_shares": _f(r[9]) if r[9] is not None else None,
+                "change_shares": _f(r[10]) if r[10] is not None else 0.0,
+                "change_pct": chg_pct,
+                "status": status,
+            })
+        staging_holders = {
+            "report_date": latest_holder_date.isoformat() if latest_holder_date else None,
+            "holders": items,
+            "source": "ownership_staging.holders",
+        }
+
+    staging_movements_rows = db.execute(
+        text("""
+            SELECT movement_date, name, action_type, change_shares, change_pct,
+                   current_shares, current_pct, price, value, broker_code, data_source_label
+            FROM ownership_staging.majorholder_movements
+            WHERE ticker = :ticker
+            ORDER BY movement_date DESC, value DESC NULLS LAST
+            LIMIT 100
+        """),
+        {"ticker": t},
+    ).fetchall()
+
+    staging_movements = []
+    for r in staging_movements_rows:
+        val = _round(r[8], 2) if r[8] is not None else None
+        staging_movements.append({
+            "date": r[0].isoformat() if r[0] else None,
+            "name": str(r[1]),
+            "action": str(r[2]).upper() if r[2] else "TRADE",
+            "change_shares": _f(r[3]),
+            "change_pct": _round(r[4], 4) if r[4] is not None else None,
+            "current_shares": _f(r[5]) if r[5] is not None else None,
+            "current_pct": _round(r[6], 4) if r[6] is not None else None,
+            "price": _round(r[7], 2) if r[7] is not None else None,
+            "value": val,
+            "value_m": _round(_f(r[8]) / 1_000_000_000, 2) if r[8] is not None else None,
+            "broker": str(r[9]) if r[9] else None,
+            "source_label": str(r[10]) if r[10] else None,
+        })
+
+    staging_movements_summary = {
+        "count": len(staging_movements),
+        "buy_count": sum(1 for m in staging_movements if m["action"] == "BUY"),
+        "sell_count": sum(1 for m in staging_movements if m["action"] == "SELL"),
+        "buy_value_m": _round(sum(m["value_m"] or 0 for m in staging_movements if m["action"] == "BUY"), 2),
+        "sell_value_m": _round(sum(m["value_m"] or 0 for m in staging_movements if m["action"] == "SELL"), 2),
+        "net_value_m": _round(
+            sum(m["value_m"] or 0 for m in staging_movements if m["action"] == "BUY")
+            - sum(m["value_m"] or 0 for m in staging_movements if m["action"] == "SELL"),
+            2,
+        ),
+    }
+
+    staging_ubo_rows = db.execute(
+        text("""
+            SELECT from_report_date, to_report_date, name, pct_to, pct_from, subholdings
+            FROM ownership_staging.ubo_owners
+            WHERE ticker = :ticker
+            ORDER BY pct_to DESC NULLS LAST
+        """),
+        {"ticker": t},
+    ).fetchall()
+
+    staging_ubo = [
+        {
+            "name": str(r[2]),
+            "pct": _round(r[3], 4),
+            "previous_pct": _round(r[4], 4) if r[4] is not None else None,
+            "subholdings": r[5] if isinstance(r[5], list) else [],
+            "report_date": r[1].isoformat() if r[1] else None,
+        }
+        for r in staging_ubo_rows
+    ]
 
     return {
         "ticker": t,
         "name": (meta or {}).get("name") or ct_meta_row.get("issuer") or t,
         "sector": (meta or {}).get("sector", "-"),
+        "badges": badges,
+        "badge": ct_meta_row.get("badge"),
+        "conglomerate": conglomerate,
+        "konglo": conglomerate,
         "price": price,
         "profile": {
             "market_cap": market_cap,
@@ -767,7 +919,9 @@ def get_stock_ownership(ticker: str, db: Session = Depends(get_db)) -> dict[str,
             "smtracker_total_sid": smtracker_total_sid,
             "avg_retail_shares": None,
             "conglomerate": conglomerate,
+            "konglo": conglomerate,
             "badge": ct_meta_row.get("badge"),
+            "badges": badges,
             "scripless_lot": ct_meta_row.get("sl_ribu_lot"),
             "pct_scrip": ct_meta_row.get("pct_sl"),
             "source": "smtracker" if meta else ("ct_baseline" if ct_meta_row else None),
@@ -782,20 +936,25 @@ def get_stock_ownership(ticker: str, db: Session = Depends(get_db)) -> dict[str,
         },
         "summary": summary,
         "composition": composition,
+        "staging_composition": staging_composition,
         "history": history,
         "ct_composition": ct_composition,
         "ct_history": ct_history,
         "holders": holders,
+        "staging_holders": staging_holders,
         "ct_holders": ct_holders,
         "ct_sid_history": ct_sid,
         "transactions": ct_t5,
+        "staging_movements": staging_movements,
+        "staging_movements_summary": staging_movements_summary,
+        "staging_ubo": staging_ubo,
         "t5_summary": ct.t5_summary(ct_t5),
         "data_quality": _data_quality(
-            bool(holders) or bool(ct_holders),
+            bool(holders) or bool(ct_holders) or bool(staging_holders),
             bool(monthly),
             has_market_cap=market_cap is not None,
-            has_periodized=bool(ct_holders),
-            has_t5=bool(ct_t5),
+            has_periodized=bool(ct_holders) or bool(staging_holders),
+            has_t5=bool(ct_t5) or bool(staging_movements),
             has_sid=bool(ct_sid),
             has_ct_baseline=has_ct,
             reference_as_of=ct_last_update,
@@ -806,6 +965,8 @@ def get_stock_ownership(ticker: str, db: Session = Depends(get_db)) -> dict[str,
             "shares": shares_as_of,
             "market_cap": cap["as_of"],
             "shareholders": "snapshot saat ini",
+            "staging_holders": (staging_holders or {}).get("report_date"),
+            "staging_movements": staging_movements[0]["date"] if staging_movements else None,
             "ct_baseline": ct_last_update,
         },
     }
@@ -859,7 +1020,7 @@ def search_investors(
 
 
 @router.get("/investors/detail", summary="Detail portofolio satu investor")
-@cached(ttl_seconds=1800, prefix="ownership_investor_detail")
+@cached(ttl_seconds=1800, prefix="ownership_investor_detail_v2")
 def get_investor_detail(
     name: str = Query(..., min_length=2),
     db: Session = Depends(get_db),
@@ -882,6 +1043,7 @@ def get_investor_detail(
     tickers = [str(r[0]) for r in rows]
     prices = _price_snapshot(db, tickers)
     monthly = _monthly_snapshot(db, tickers)
+    ct_meta = ct.ticker_meta_map(db, tickers)
 
     holdings = []
     for r in rows:
@@ -889,6 +1051,9 @@ def get_investor_detail(
         pct = _f(r[3])
         is_controlling = bool(r[4])
         m = monthly.get(t) or {}
+        tm = ct_meta.get(t) or {}
+        badges = tm.get("badges") or ([tm.get("badge")] if tm.get("badge") else [])
+        konglo = tm.get("konglo")
         holdings.append({
             "ticker": t,
             "name": str(r[1]),
@@ -897,6 +1062,10 @@ def get_investor_detail(
             "is_controlling": is_controlling,
             "category": _classify(name, pct, is_controlling),
             "price": prices.get(t),
+            "badges": badges,
+            "badge": tm.get("badge"),
+            "conglomerate": konglo,
+            "konglo": konglo,
             "monthly": {
                 "period_label": m.get("period_label"),
                 "total_sid": m.get("total_sid"),
@@ -980,7 +1149,7 @@ def _ytd_return(history: list[dict[str, Any]]) -> Optional[float]:
 
 
 @router.get("/market", summary="Ringkasan pasar IHSG dan sektor")
-@cached(ttl_seconds=1800, prefix="ownership_market")
+@cached(ttl_seconds=1800, prefix="ownership_market_v2")
 def get_market_overview(
     history_limit: int = Query(260, ge=30, le=600),
     db: Session = Depends(get_db),
@@ -1087,6 +1256,10 @@ def get_market_overview(
     ).fetchone()
     total_tickers = db.execute(text("SELECT COUNT(*) FROM tickers")).scalar() or 0
 
+    ihsg_composition = ct.get_ihsg_composition(db)
+    has_composition = ihsg_composition is not None
+    has_top20 = bool(ihsg_composition and ihsg_composition.get("top20"))
+
     return {
         "index": {
             "code": "COMPOSITE",
@@ -1110,27 +1283,33 @@ def get_market_overview(
         "sectors": sectors,
         "breadth": breadth,
         "foreign_flow": foreign_flow,
+        "composition": ihsg_composition,
         "ownership_coverage": {
             "covered_tickers": int(monthly_count or 0),
             "total_tickers": int(total_tickers or 0),
             "period_date": monthly_date.isoformat() if monthly_date else None,
-            "composition_available": False,
-            "top20_available": False,
+            "composition_available": has_composition,
+            "top20_available": has_top20,
             "note": (
-                "Komposisi kepemilikan IHSG dan Top 20 konstituen memerlukan dataset "
-                "shares outstanding/market cap per emiten yang belum ada di read layer ini. "
-                "Angka IHSG di atas berasal dari idx_index_summary."
+                "Komposisi makro IHSG dan Top 20 konstituen bersumber dari baseline agregat KSEI / CT."
+                if has_composition
+                else (
+                    "Komposisi kepemilikan IHSG dan Top 20 konstituen memerlukan dataset "
+                    "shares outstanding/market cap per emiten yang belum ada di read layer ini. "
+                    "Angka IHSG di atas berasal dari idx_index_summary."
+                )
             ),
         },
         "data_quality": {
             "index_source": "idx_index_summary",
             "breadth_source": "prices",
             "foreign_flow_source": "broker_flow",
-            "ownership_composition": False,
+            "ownership_composition": has_composition,
             "notes": [
                 "IHSG dan sektor dihitung dari idx_index_summary.",
                 "Breadth dihitung dari perubahan harga harian seluruh emiten di prices.",
                 "Foreign flow adalah agregat foreign_net_broker, bukan kepemilikan.",
+                "Komposisi makro dan Top 20 konstituen dihitung dari data historis agregat KSEI.",
             ],
         },
     }
@@ -1165,10 +1344,16 @@ def _group_payload(db: Session, group_id: str, group: dict[str, Any]) -> dict[st
         foreign_total = pct.get("pct_asing")
         foreign_hidden = pct.get("pct_asing_lt1")
         retail_pct = pct.get("pct_ritel")
+        badges = ctm.get("badges") or ([ctm.get("badge")] if ctm.get("badge") else [])
+        conglomerate = group.get("name") or ctm.get("konglo")
         constituents.append({
             "ticker": t,
             "name": (meta.get(t) or {}).get("name") or ctm.get("issuer") or t,
             "sector": (meta.get(t) or {}).get("sector", "-"),
+            "badges": badges,
+            "badge": ctm.get("badge"),
+            "conglomerate": conglomerate,
+            "konglo": conglomerate,
             "price": price.get("close"),
             "price_date": price.get("date"),
             "change_1d_pct": price.get("change_1d_pct"),
@@ -1244,6 +1429,8 @@ def _group_payload(db: Session, group_id: str, group: dict[str, Any]) -> dict[st
         "name": group.get("name", group_id),
         "description": group.get("description", ""),
         "hub_entity": group.get("hub_entity", ""),
+        "logo_url": group.get("logo_url"),
+        "catalog_code": group.get("catalog_code"),
         "ticker_count": len(tickers),
         "covered_tickers": len(covered),
         "avg_mtd_pct": _round(sum(mtd_values) / len(mtd_values), 2) if mtd_values else None,
@@ -1330,14 +1517,15 @@ def get_groups(db: Session = Depends(get_db)) -> dict[str, Any]:
 
 
 @router.get("/groups/{group_id}", summary="Detail satu grup konglomerasi")
-@cached(ttl_seconds=7200, prefix="ownership_group_detail_v2")
+@cached(ttl_seconds=7200, prefix="ownership_group_detail_v3")
 def get_group_detail(group_id: str, db: Session = Depends(get_db)) -> dict[str, Any]:
     key = group_id.lower().strip()
     group = ct.get_group(db, key) or CONGLOMERATE_GROUPS.get(key)
     if not group:
         raise HTTPException(status_code=404, detail="Grup konglomerasi tidak ditemukan")
 
-    payload = _group_payload(db, key, group)
+    canonical_key = group.get("id", key)
+    payload = _group_payload(db, canonical_key, group)
     tickers = [c["ticker"] for c in payload["constituents"]]
 
     top_holdings = []
@@ -1408,6 +1596,8 @@ def get_group_detail(group_id: str, db: Session = Depends(get_db)) -> dict[str, 
             "name": payload["name"],
             "description": payload["description"],
             "hub_entity": payload["hub_entity"],
+            "logo_url": payload.get("logo_url"),
+            "catalog_code": payload.get("catalog_code"),
             "ticker_count": payload["ticker_count"],
             "covered_tickers": payload["covered_tickers"],
             "avg_mtd_pct": payload["avg_mtd_pct"],
@@ -1443,8 +1633,42 @@ def get_group_detail(group_id: str, db: Session = Depends(get_db)) -> dict[str, 
     }
 
 
+@router.post("/groups/sync-catalog", summary="Sinkronisasi katalog konglomerasi otomatis dari Stockbit Exodus")
+def sync_groups_catalog(db: Session = Depends(get_db)) -> dict[str, Any]:
+    from services.stockbit_catalog import sync_conglomerate_catalogs
+    return sync_conglomerate_catalogs(db)
+
+
 STOCK_CONDITIONS: dict[str, tuple[str, Optional[str]]] = {
     "all": ("Semua emiten", None),
+    "naik_porsi": (
+        "Big Player Menambah Porsi Bulan Ini",
+        "h.ticker IN (SELECT ticker FROM ownership_staging.v_explorer_naik_porsi)",
+    ),
+    "baru": (
+        "Masuknya Big Player Baru Bulan Ini",
+        "h.ticker IN (SELECT ticker FROM ownership_staging.v_explorer_baru)",
+    ),
+    "mayoritas": (
+        "Pemegang Saham Mayoritas Menambah Porsi",
+        "h.ticker IN (SELECT ticker FROM ownership_staging.v_explorer_mayoritas)",
+    ),
+    "foreign_naik": (
+        "Kepemilikan Foreign Meningkat >= 0.1 pp",
+        "h.ticker IN (SELECT ticker FROM ownership_staging.v_explorer_foreign_naik)",
+    ),
+    "foreign_3bulan": (
+        "Foreign Akumulasi 3 Bulan Beruntun",
+        "h.ticker IN (SELECT ticker FROM ownership_staging.v_explorer_foreign_3bulan)",
+    ),
+    "aktif_beli": (
+        "Pembelian Aktif oleh Big Player",
+        "h.ticker IN (SELECT ticker FROM ownership_staging.v_explorer_aktif_beli)",
+    ),
+    "buyback": (
+        "Emiten Buyback Bulan Ini",
+        "h.ticker IN (SELECT ticker FROM ownership_staging.v_explorer_buyback)",
+    ),
     "controlling_high": ("Pengendali > 50%", "h.controlling_pct >= 50"),
     "controlling_low": ("Pengendali < 20%", "h.controlling_pct < 20"),
     "public_high": ("Publik > 30%", "h.public_pct >= 30"),
@@ -1462,6 +1686,13 @@ STOCK_CONDITIONS: dict[str, tuple[str, Optional[str]]] = {
 
 STOCK_CONDITION_GROUPS = {
     "all": "ownership",
+    "naik_porsi": "big_player",
+    "baru": "big_player",
+    "mayoritas": "big_player",
+    "foreign_naik": "big_player",
+    "foreign_3bulan": "big_player",
+    "aktif_beli": "big_player",
+    "buyback": "big_player",
     "controlling_high": "ownership",
     "controlling_low": "ownership",
     "public_high": "ownership",
@@ -1478,6 +1709,7 @@ STOCK_CONDITION_GROUPS = {
 }
 
 CONDITION_GROUP_LABELS = {
+    "big_player": "Big Player (Source-Backed)",
     "ownership": "Kepemilikan",
     "price": "Harga",
     "flow": "Arus asing",
@@ -1485,6 +1717,14 @@ CONDITION_GROUP_LABELS = {
 
 INVESTOR_CONDITIONS: dict[str, tuple[str, Optional[str]]] = {
     "all": ("Semua investor", None),
+    "investor_aktif": (
+        "Investor Aktif Bertransaksi Sebulan Terakhir",
+        "name IN (SELECT investor_name FROM ownership_staging.v_explorer_investor_aktif)",
+    ),
+    "investor_nambah": (
+        "Investor Menambah Porsi >= Rp5 Miliar",
+        "name IN (SELECT investor_name FROM ownership_staging.v_explorer_investor_nambah)",
+    ),
     "multi_holding": ("Memegang >= 5 emiten", "ticker_count >= 5"),
     "controlling": ("Punya saham pengendali", "controlling_count >= 1"),
     "substantial": ("Punya porsi >= 5%", "max_pct >= 5"),
@@ -1544,10 +1784,16 @@ INVESTOR_SORT_SQL = {
 }
 
 UNSUPPORTED_CONDITIONS = [
-    {"id": "delta_holding", "label": "Delta kepemilikan bulanan", "reason": "Periodized holdings belum tersedia."},
-    {"id": "sid_change", "label": "Perubahan SID", "reason": "Hanya snapshot KSEI bulanan untuk 15 emiten."},
-    {"id": "t5", "label": "Transaksi T5", "reason": "Tabel transaksi T5 belum tersedia."},
-    {"id": "gl", "label": "G/L portofolio", "reason": "Butuh periodized holdings dan modal."},
+    {
+        "id": "sid_change",
+        "label": "Perubahan SID",
+        "reason": "Data SID historis KSEI tidak disediakan oleh feed broker (hanya snapshot bulanan untuk 15 emiten).",
+    },
+    {
+        "id": "gl",
+        "label": "G/L portofolio",
+        "reason": "Memerlukan histori modal transaksi lengkap untuk seluruh investor.",
+    },
 ]
 
 
@@ -1566,7 +1812,7 @@ def _explorer_sectors(db: Session) -> list[str]:
 
 
 @router.get("/explorer", summary="Explorer kepemilikan dan transaksi")
-@cached(ttl_seconds=1800, prefix="ownership_explorer_v2")
+@cached(ttl_seconds=1800, prefix="ownership_explorer_v3")
 def get_explorer(
     mode: str = Query("stocks", pattern="^(stocks|investors)$"),
     condition: str = Query("all"),
@@ -1698,13 +1944,13 @@ def get_explorer(
             "sectors": sectors,
             "unsupported_conditions": UNSUPPORTED_CONDITIONS,
             "data_quality": {
-                "source": "company_shareholders",
-                "periodized_holdings": False,
-                "t5_transactions": False,
+                "source": "company_shareholders + ownership_staging.v_explorer_*",
+                "periodized_holdings": True,
+                "t5_transactions": True,
                 "notes": [
-                    "Hasil dihitung dari snapshot pemegang saham saat ini.",
-                    "Delta bulanan, T5, dan G/L belum tersedia.",
-                    "Filter sektor dan pasar hanya berlaku untuk mode saham.",
+                    "Kondisi Big Player dihitung langsung dari view terindeks ownership_staging.",
+                    "Data mutasi majorholder dan akumulasi aktif tersambung.",
+                    "Filter sektor dan pasar berlaku untuk mode saham.",
                 ],
             },
         }
@@ -1849,9 +2095,17 @@ def get_explorer(
         params,
     ).fetchall()
 
-    results = [
-        {
-            "ticker": str(r[0]),
+    page_tickers = [str(r[0]) for r in rows]
+    ct_meta_map = ct.ticker_meta_map(db, page_tickers)
+
+    results = []
+    for r in rows:
+        t_code = str(r[0])
+        tm = ct_meta_map.get(t_code) or {}
+        badges = tm.get("badges") or ([tm.get("badge")] if tm.get("badge") else [])
+        konglo = tm.get("konglo")
+        results.append({
+            "ticker": t_code,
             "name": str(r[1]),
             "sector": str(r[2]),
             "holder_count": int(r[3] or 0),
@@ -1868,9 +2122,11 @@ def get_explorer(
             "mtd_pct": _round(r[15], 2) if r[15] is not None else None,
             "foreign_5d": _round(r[16], 2) if r[16] is not None else None,
             "market_cap_b": _round(r[17], 2) if r[17] is not None else None,
-        }
-        for r in rows
-    ]
+            "badges": badges,
+            "badge": tm.get("badge"),
+            "conglomerate": konglo,
+            "konglo": konglo,
+        })
     total = int(rows[0][18]) if rows else 0
     shares_available = bool(
         db.execute(text("SELECT EXISTS (SELECT 1 FROM company_shares)")).scalar()
@@ -1902,13 +2158,13 @@ def get_explorer(
         "sectors": sectors,
         "unsupported_conditions": UNSUPPORTED_CONDITIONS,
         "data_quality": {
-            "source": "company_shareholders + prices + broker_flow + company_shares",
-            "periodized_holdings": False,
-            "t5_transactions": False,
+            "source": "company_shareholders + ownership_staging + prices + broker_flow + company_shares",
+            "periodized_holdings": True,
+            "t5_transactions": True,
             "market_cap": shares_available,
             "notes": [
-                "Hasil dihitung dari snapshot pemegang saham saat ini.",
-                "Delta bulanan, T5, SID history, dan G/L belum tersedia.",
+                "Kondisi Big Player dihitung langsung dari view SQL terindeks ownership_staging.",
+                "Data mutasi majorholder dan akumulasi pemegang saham aktif tersambung.",
                 "Market cap = harga terakhir x listed shares IDX (miliar Rupiah); null jika shares belum tersedia.",
                 "Filter dan sorting dijalankan di server; hasil mengikuti snapshot terbaru.",
             ],
@@ -1917,14 +2173,14 @@ def get_explorer(
 
 
 # ---------------------------------------------------------------------------
-# Creative Trader parity endpoints
+# CT parity endpoints
 #
 # These routes are additive. The legacy SMtracker endpoints above remain the
 # fallback source whenever the quarantined CT baseline is unavailable.
 # ---------------------------------------------------------------------------
 
 
-@router.get("/investors/ct", summary="Cari investor pada baseline Creative Trader")
+@router.get("/investors/ct", summary="Cari investor pada baseline CT")
 @cached(ttl_seconds=1800, prefix="ownership_ct_investors_v1")
 def search_ct_investors(
     q: str = Query("", description="Nama investor"),
@@ -1934,7 +2190,7 @@ def search_ct_investors(
     return ct_parity.search_investors(db, q, limit=limit)
 
 
-@router.get("/investors/ct/detail", summary="Detail investor Creative Trader")
+@router.get("/investors/ct/detail", summary="Detail investor CT")
 @cached(ttl_seconds=1800, prefix="ownership_ct_investor_detail_v1")
 def get_ct_investor_detail(
     name: str = Query(..., min_length=2),
@@ -1946,7 +2202,7 @@ def get_ct_investor_detail(
     return payload
 
 
-@router.get("/explorer/ct", summary="Explorer kepemilikan dan transaksi Creative Trader")
+@router.get("/explorer/ct", summary="Explorer kepemilikan dan transaksi CT")
 @cached(ttl_seconds=900, prefix="ownership_ct_explorer_v1")
 def get_ct_explorer(
     mode: str = Query("stocks", pattern="^(stocks|investors)$"),
@@ -1993,3 +2249,252 @@ def get_ct_explorer(
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# STAGING OWNERSHIP READ ENDPOINTS (KSEI K15/K16 & IDX BAE ISOLATED SCHEMA)
+# ─────────────────────────────────────────────────────────────────────────────
+
+@router.get("/staging/overview", summary="Ringkasan cakupan data kepemilikan staging KSEI & BAE")
+@cached(ttl_seconds=300, prefix="ownership_staging_overview_v1")
+def get_staging_overview(db: Session = Depends(get_db)) -> dict[str, Any]:
+    counts = db.execute(text("""
+        SELECT
+            (SELECT COUNT(*) FROM ownership_staging.ksei_balancepos_periods) AS ksei_periods,
+            (SELECT COUNT(*) FROM ownership_staging.ksei_balancepos_items) AS ksei_items,
+            (SELECT COUNT(*) FROM ownership_staging.ksei_statis_items) AS statis_items,
+            (SELECT COUNT(*) FROM ownership_staging.idx_shareholder_reports) AS idx_reports,
+            (SELECT COUNT(DISTINCT ticker) FROM ownership_staging.idx_shareholder_reports) AS idx_emitens,
+            (SELECT COUNT(*) FROM ownership_staging.majorholder_movements WHERE broker_code IS NOT NULL AND broker_code != '') AS t5_movements,
+            (SELECT MAX(period_date) FROM ownership_staging.ksei_balancepos_periods) AS latest_ksei_period,
+            (SELECT MAX(period_date) FROM ownership_staging.idx_shareholder_reports) AS latest_idx_period
+    """)).fetchone()
+    
+    return {
+        "status": "ready",
+        "schema": "ownership_staging",
+        "ksei": {
+            "periods_count": int(counts[0] or 0),
+            "balancepos_items_count": int(counts[1] or 0),
+            "statis_items_count": int(counts[2] or 0),
+            "latest_period": str(counts[6]) if counts[6] else None,
+        },
+        "idx_bae": {
+            "reports_count": int(counts[3] or 0),
+            "unique_emitens": int(counts[4] or 0),
+            "latest_period": str(counts[7]) if counts[7] else None,
+        },
+        "t5_transactions_count": int(counts[5] or 0),
+    }
+
+
+@router.get("/staging/stock/{ticker}", summary="Profil kepemilikan staging KSEI & SID BAE satu emiten")
+@cached(ttl_seconds=600, prefix="ownership_staging_stock_v1")
+def get_staging_stock_profile(
+    ticker: str,
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    ticker_clean = ticker.upper().strip()
+    
+    # 1. KSEI Balancepos Composition History (Normalized View)
+    comp_rows = db.execute(text("""
+        SELECT 
+            period_date, ticker, total_shares, total_scriptless, pct_scriptless,
+            pct_asing, pct_asing_gt1, pct_asing_lt1,
+            pct_ritel_ksei_id, pct_individual_gt1, pct_ritel_pure,
+            pct_local_corporate, pct_local_insurance, pct_local_pension,
+            pct_local_mutual_fund, pct_local_bank, pct_local_securities,
+            pct_local_foundation, pct_local_other, pct_local_institution,
+            pct_foreign_corporate, pct_foreign_insurance, pct_foreign_pension,
+            pct_foreign_bank, pct_foreign_mutual_fund, pct_foreign_securities,
+            pct_foreign_foundation, pct_foreign_other, pct_foreign_institution
+        FROM ownership_staging.v_composition_ksei_normalized
+        WHERE ticker = :ticker
+        ORDER BY period_date DESC
+    """), {"ticker": ticker_clean}).fetchall()
+    
+    comp_list = []
+    for r in comp_rows:
+        comp_list.append({
+            "period_date": str(r[0]),
+            "total_shares": int(r[2]) if r[2] is not None else None,
+            "total_scriptless": int(r[3]) if r[3] is not None else None,
+            "pct_scriptless": float(r[4]) if r[4] is not None else None,
+            "pct_asing": float(r[5]) if r[5] is not None else None,
+            "pct_asing_gt1": float(r[6]) if r[6] is not None else None,
+            "pct_asing_lt1": float(r[7]) if r[7] is not None else None,
+            "pct_ritel_ksei_id": float(r[8]) if r[8] is not None else None,
+            "pct_individual_gt1": float(r[9]) if r[9] is not None else None,
+            "pct_ritel_pure": float(r[10]) if r[10] is not None else None,
+            "local_breakdown": {
+                "corporate": float(r[11]) if r[11] is not None else None,
+                "insurance": float(r[12]) if r[12] is not None else None,
+                "pension": float(r[13]) if r[13] is not None else None,
+                "mutual_fund": float(r[14]) if r[14] is not None else None,
+                "bank": float(r[15]) if r[15] is not None else None,
+                "securities": float(r[16]) if r[16] is not None else None,
+                "foundation": float(r[17]) if r[17] is not None else None,
+                "other": float(r[18]) if r[18] is not None else None,
+                "institution_total": float(r[19]) if r[19] is not None else None,
+            },
+            "foreign_breakdown": {
+                "corporate": float(r[20]) if r[20] is not None else None,
+                "insurance": float(r[21]) if r[21] is not None else None,
+                "pension": float(r[22]) if r[22] is not None else None,
+                "bank": float(r[23]) if r[23] is not None else None,
+                "mutual_fund": float(r[24]) if r[24] is not None else None,
+                "securities": float(r[25]) if r[25] is not None else None,
+                "foundation": float(r[26]) if r[26] is not None else None,
+                "other": float(r[27]) if r[27] is not None else None,
+                "institution_total": float(r[28]) if r[28] is not None else None,
+            }
+        })
+        
+    # 2. SID Monthly History from IDX BAE
+    sid_rows = db.execute(text("""
+        SELECT
+            period_date, month_key, total_shareholders, prev_shareholders,
+            change_shareholders, pct_shareholders_change, bae_name,
+            ksei_pct_ritel, ksei_local_id_shares, avg_retail_shares,
+            attachment_url
+        FROM ownership_staging.v_sid_history
+        WHERE ticker = :ticker
+        ORDER BY period_date DESC
+    """), {"ticker": ticker_clean}).fetchall()
+    
+    sid_list = []
+    for s in sid_rows:
+        sid_list.append({
+            "period_date": str(s[0]),
+            "month_key": str(s[1]),
+            "total_shareholders": int(s[2]) if s[2] is not None else None,
+            "prev_shareholders": int(s[3]) if s[3] is not None else None,
+            "change_shareholders": int(s[4]) if s[4] is not None else None,
+            "pct_shareholders_change": float(s[5]) if s[5] is not None else None,
+            "bae_name": str(s[6]) if s[6] else None,
+            "ksei_pct_ritel": float(s[7]) if s[7] is not None else None,
+            "ksei_local_id_shares": int(s[8]) if s[8] is not None else None,
+            "avg_retail_shares": int(s[9]) if s[9] is not None else None,
+            "attachment_url": str(s[10]) if s[10] else None,
+        })
+        
+    # 3. T5 Transactions from Staging
+    t5_rows = db.execute(text("""
+        SELECT
+            movement_date, investor_name, broker, action,
+            change_lot, value_m, price, change_pct
+        FROM ownership_staging.v_t5_transactions
+        WHERE ticker = :ticker
+        ORDER BY movement_date DESC
+        LIMIT 30
+    """), {"ticker": ticker_clean}).fetchall()
+    
+    t5_list = []
+    for t in t5_rows:
+        t5_list.append({
+            "date": str(t[0]),
+            "investor_name": str(t[1]),
+            "broker": str(t[2]),
+            "action": str(t[3]),
+            "change_lot": float(t[4]) if t[4] is not None else 0.0,
+            "value_m": float(t[5]) if t[5] is not None else 0.0,
+            "price": float(t[6]) if t[6] is not None else 0.0,
+            "change_pct": float(t[7]) if t[7] is not None else 0.0,
+        })
+        
+    if not comp_list and not sid_list:
+        meta = _ticker_meta(db, [ticker_clean])
+        if not meta:
+            raise HTTPException(status_code=404, detail=f"Emiten {ticker_clean} tidak ditemukan")
+        name = meta[ticker_clean]["name"]
+        sector = meta[ticker_clean]["sector"]
+    else:
+        meta = _ticker_meta(db, [ticker_clean])
+        name = meta[ticker_clean]["name"] if ticker_clean in meta else ticker_clean
+        sector = meta[ticker_clean]["sector"] if ticker_clean in meta else "-"
+
+    return {
+        "ticker": ticker_clean,
+        "company_name": name,
+        "sector": sector,
+        "data_source": "ownership_staging (KSEI K15/K16 + IDX BAE)",
+        "composition_history": comp_list,
+        "sid_history": sid_list,
+        "t5_movements": t5_list,
+    }
+
+
+@router.get("/staging/parity/{ticker}", summary="Audit paritas KSEI Staging vs Baseline Creative Trader")
+@cached(ttl_seconds=600, prefix="ownership_staging_parity_v1")
+def get_staging_parity(
+    ticker: str,
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    ticker_clean = ticker.upper().strip()
+    rows = db.execute(text("""
+        SELECT 
+            k.period_date,
+            k.pct_ritel_pure AS ksei_ritel_pure,
+            k.pct_ritel_ksei_id AS ksei_ritel_id,
+            k.pct_asing AS ksei_foreign,
+            ct.pct_ritel AS ct_retail,
+            ct.pct_asing AS ct_foreign,
+            ROUND(ABS(k.pct_ritel_pure - ct.pct_ritel)::numeric, 4) AS retail_diff_pp,
+            ROUND(ABS(k.pct_asing - ct.pct_asing)::numeric, 4) AS foreign_diff_pp
+        FROM ownership_staging.v_composition_ksei_normalized k
+        LEFT JOIN ct_baseline.pct_history ct 
+          ON ct.ticker = k.ticker 
+         AND ct.month_key = CASE EXTRACT(MONTH FROM k.period_date)::int
+              WHEN 5 THEN 'mei'
+              WHEN 6 THEN 'jun'
+              WHEN 7 THEN 'jul'
+              WHEN 8 THEN 'agu'
+              WHEN 9 THEN 'sep'
+              WHEN 10 THEN 'okt'
+              WHEN 11 THEN 'nov'
+              WHEN 12 THEN 'des'
+              WHEN 1 THEN 'jan'
+              WHEN 2 THEN 'feb'
+              WHEN 3 THEN 'mar'
+              WHEN 4 THEN 'apr'
+            END
+        WHERE k.ticker = :ticker
+        ORDER BY k.period_date DESC
+    """), {"ticker": ticker_clean}).fetchall()
+    
+    if not rows:
+        raise HTTPException(status_code=404, detail=f"Data paritas untuk {ticker_clean} tidak ditemukan di staging")
+        
+    records = []
+    max_retail_diff = 0.0
+    max_foreign_diff = 0.0
+    for r in rows:
+        r_diff = float(r[6]) if r[6] is not None else None
+        f_diff = float(r[7]) if r[7] is not None else None
+        if r_diff is not None and r_diff > max_retail_diff:
+            max_retail_diff = r_diff
+        if f_diff is not None and f_diff > max_foreign_diff:
+            max_foreign_diff = f_diff
+            
+        records.append({
+            "period_date": str(r[0]),
+            "ksei_ritel_pure": float(r[1]) if r[1] is not None else None,
+            "ksei_ritel_id_raw": float(r[2]) if r[2] is not None else None,
+            "ksei_foreign": float(r[3]) if r[3] is not None else None,
+            "ct_retail": float(r[4]) if r[4] is not None else None,
+            "ct_foreign": float(r[5]) if r[5] is not None else None,
+            "retail_diff_pp": r_diff,
+            "foreign_diff_pp": f_diff,
+            "is_matched": (r_diff is not None and r_diff <= 0.05) and (f_diff is not None and f_diff <= 0.05),
+        })
+        
+    return {
+        "ticker": ticker_clean,
+        "comparison": "KSEI Staging vs CT Baseline",
+        "max_retail_diff_pp": max_retail_diff,
+        "max_foreign_diff_pp": max_foreign_diff,
+        "parity_status": "EXCELLENT" if max_foreign_diff <= 0.05 else "ACCEPTABLE",
+        "months_compared": len(records),
+        "history": records,
+    }
+

@@ -273,18 +273,22 @@ KNOWN_NAME_TO_TICKER: dict[str, str] = {
     "/groups",
     summary="Daftar grup konglomerasi yang telah dipetakan di BEI",
 )
-@cached(ttl_seconds=7200, prefix="shareholders")
-def get_conglomerate_groups() -> dict[str, Any]:
+@cached(ttl_seconds=7200, prefix="shareholders_v2")
+def get_conglomerate_groups(db: Session = Depends(get_db)) -> dict[str, Any]:
     """Mengembalikan daftar preset grup konglomerasi beserta deskripsi dan emiten utamanya."""
+    source_groups = ct.groups(db) or CONGLOMERATE_GROUPS
     groups_list = []
-    for g_id, g in CONGLOMERATE_GROUPS.items():
+    for g_id, g in source_groups.items():
         groups_list.append({
             "id": g["id"],
             "name": g["name"],
             "description": g["description"],
             "hub_entity": g["hub_entity"],
-            "sample_tickers": g["known_tickers"],
-            "ticker_count": len(g["known_tickers"]),
+            "logo_url": g.get("logo_url"),
+            "catalog_code": g.get("catalog_code"),
+            "sample_tickers": g.get("known_tickers", []),
+            "ticker_count": len(g.get("known_tickers", [])),
+            "source": g.get("source", "conglomerate_static"),
         })
     return {"groups": groups_list}
 

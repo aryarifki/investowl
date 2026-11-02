@@ -48,6 +48,9 @@ def get_broker_api_token() -> str | None:
     """Read the latest broker API token from `.env` / process env."""
     load_dotenv(_BACKEND_DIR / ".env")
     load_dotenv(_ROOT / ".env")
+    smtracker_env = Path("/root/SMtracker/.env")
+    if smtracker_env.exists():
+        load_dotenv(smtracker_env)
     token = (
         os.environ.get("BROKER_API_TOKEN", "").strip()
         or os.environ.get("STOCKBIT_TOKEN", "").strip()

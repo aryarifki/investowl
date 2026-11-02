@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useMemo, useState } from "react";
+import Link from "next/link";
 import useSWR from "swr";
 import dynamic from "next/dynamic";
 import { Icon } from "@iconify/react";
@@ -25,6 +26,7 @@ import {
   fmtSignedPct,
   toneFor,
 } from "@/components/research/format";
+import { StockBadges } from "@/components/research/StockBadges";
 
 const ReactECharts = dynamic(() => import("echarts-for-react"), { ssr: false });
 
@@ -39,6 +41,8 @@ interface GroupSummary {
   name: string;
   description: string;
   hub_entity: string;
+  logo_url?: string | null;
+  catalog_code?: string | null;
   ticker_count: number;
   covered_tickers: number;
   avg_mtd_pct: number | null;
@@ -78,6 +82,10 @@ interface Constituent {
   ticker: string;
   name: string;
   sector: string;
+  badges?: string[];
+  badge?: string | null;
+  conglomerate?: string | null;
+  konglo?: string | null;
   price: number | null;
   price_date: string | null;
   change_1d_pct: number | null;
@@ -210,18 +218,40 @@ export default function GroupDashboard() {
   const [selectedGroup, setSelectedGroup] = useState<string | null>(null);
   const [minPct, setMinPct] = useState(1);
   const [view, setView] = useState<View>("jejaring");
+  const [isSyncing, setIsSyncing] = useState(false);
+  const [syncStatus, setSyncStatus] = useState<string | null>(null);
 
-  const { data: groupsData, error: groupsError, isLoading: groupsLoading } = useSWR<GroupsResponse>(
+  const { data: groupsData, error: groupsError, isLoading: groupsLoading, mutate: mutateGroups } = useSWR<GroupsResponse>(
     "/api/v1/ownership/groups",
     fetcher
   );
 
   const effectiveGroup = selectedGroup || groupsData?.top_groups[0]?.id || "barito";
 
-  const { data: detail, error: detailError, isLoading: detailLoading } = useSWR<GroupDetail>(
+  const { data: detail, error: detailError, isLoading: detailLoading, mutate: mutateDetail } = useSWR<GroupDetail>(
     `/api/v1/ownership/groups/${encodeURIComponent(effectiveGroup)}`,
     fetcher
   );
+
+  const handleSyncCatalog = async () => {
+    setIsSyncing(true);
+    setSyncStatus(null);
+    try {
+      const resp = await fetch("/api/v1/ownership/groups/sync-catalog", { method: "POST" });
+      const res = await resp.json();
+      if (resp.ok && res.status === "success") {
+        setSyncStatus(`Sukses: ${res.catalogs_synced} katalog disinkronkan (${res.unique_tickers} ticker).`);
+        await mutateGroups();
+        await mutateDetail();
+      } else {
+        setSyncStatus(res.message || "Gagal sinkronisasi katalog");
+      }
+    } catch {
+      setSyncStatus("Gagal menghubungi server");
+    } finally {
+      setIsSyncing(false);
+    }
+  };
 
   const { data: network, error: networkError, isLoading: networkLoading } = useSWR<NetworkData>(
     `/api/bandar/shareholders/network-graph?group=${encodeURIComponent(effectiveGroup)}&min_pct=${minPct}`,
@@ -341,13 +371,39 @@ export default function GroupDashboard() {
               {detail?.group.ct_baseline || groupsData.coverage.ct_baseline ? (
                 <Badge tone="up">Baseline CT (statis)</Badge>
               ) : null}
+              {detail?.group.catalog_code ? (
+                <Badge tone="neutral">Stockbit ({detail.group.catalog_code})</Badge>
+              ) : null}
               <span className="text-[10px] font-mono text-[var(--md-sys-color-on-surface-variant)]">
                 Harga per {fmtDate(groupsData.as_of)}
               </span>
             </div>
-            <h2 className="mt-2 text-lg sm:text-2xl font-extrabold tracking-tight">
-              {detail?.group.name ?? groupsData.top_groups[0]?.name ?? "Konglomerasi"}
-            </h2>
+
+            <div className="mt-2.5 flex items-center gap-3">
+              {detail?.group.logo_url ? (
+                <div className="w-12 h-12 rounded-xl bg-white/95 p-1.5 flex items-center justify-center border border-[var(--md-sys-color-outline-variant)] shadow-2xs shrink-0 overflow-hidden">
+                  <img
+                    src={detail.group.logo_url}
+                    alt={detail.group.name}
+                    className="max-h-full max-w-full object-contain"
+                    onError={(e) => {
+                      (e.target as HTMLElement).style.display = "none";
+                    }}
+                  />
+                </div>
+              ) : null}
+              <div className="min-w-0">
+                <h2 className="text-lg sm:text-2xl font-extrabold tracking-tight truncate">
+                  {detail?.group.name ?? groupsData.top_groups[0]?.name ?? "Konglomerasi"}
+                </h2>
+                {detail?.group.catalog_code ? (
+                  <span className="text-[10px] font-mono text-[var(--md-sys-color-primary)] font-semibold">
+                    Stockbit Catalog: {detail.group.catalog_code}
+                  </span>
+                ) : null}
+              </div>
+            </div>
+
             <p className="mt-1 text-[11px] text-[var(--md-sys-color-on-surface-variant)] max-w-2xl leading-relaxed">
               {detail?.group.description ?? groupsData.coverage.note}
             </p>
@@ -366,7 +422,7 @@ export default function GroupDashboard() {
             ) : null}
           </div>
 
-          <div className="flex flex-col sm:flex-row gap-2 w-full lg:w-auto">
+          <div className="flex flex-col sm:flex-row gap-2 w-full lg:w-auto items-stretch sm:items-end">
             <label className="block">
               <span className="block text-[9px] font-mono font-bold uppercase tracking-wider text-[var(--md-sys-color-on-surface-variant)] mb-1">
                 Grup
@@ -399,8 +455,34 @@ export default function GroupDashboard() {
                 ))}
               </select>
             </label>
+            <button
+              type="button"
+              onClick={handleSyncCatalog}
+              disabled={isSyncing}
+              className="px-3 py-2.5 rounded-xl border border-[var(--md-sys-color-outline-variant)] bg-[var(--md-sys-color-surface-container-high)] hover:bg-[var(--md-sys-color-primary-container)] text-xs font-medium text-[var(--md-sys-color-on-surface)] flex items-center justify-center gap-1.5 transition-colors disabled:opacity-50 h-[38px] cursor-pointer"
+              title="Sinkronisasi Katalog Konglomerasi dari Stockbit Exodus"
+            >
+              <Icon
+                icon={isSyncing ? "ph:spinner-gap-bold" : "ph:arrows-clockwise-bold"}
+                width="15"
+                className={isSyncing ? "animate-spin text-[var(--md-sys-color-primary)]" : ""}
+              />
+              <span>{isSyncing ? "Syncing..." : "Sync Katalog"}</span>
+            </button>
           </div>
         </div>
+        {syncStatus ? (
+          <div className="mt-3 text-[11px] font-mono px-3 py-1.5 rounded-lg bg-[var(--md-sys-color-surface-container-highest)] text-[var(--md-sys-color-on-surface-variant)] flex items-center justify-between border border-[var(--md-sys-color-outline-variant)]/60">
+            <span>{syncStatus}</span>
+            <button
+              type="button"
+              onClick={() => setSyncStatus(null)}
+              className="text-[10px] text-[var(--md-sys-color-outline)] hover:text-[var(--md-sys-color-on-surface)] ml-2"
+            >
+              ✕
+            </button>
+          </div>
+        ) : null}
       </Card>
 
       <div>
@@ -428,9 +510,23 @@ export default function GroupDashboard() {
                 }`}
               >
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-[9px] font-mono font-bold text-[var(--md-sys-color-on-surface-variant)]">
-                    #{index + 1}
-                  </span>
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className="text-[9px] font-mono font-bold text-[var(--md-sys-color-on-surface-variant)]">
+                      #{index + 1}
+                    </span>
+                    {group.logo_url ? (
+                      <div className="w-4 h-4 rounded-full bg-white/90 p-0.5 border border-[var(--md-sys-color-outline-variant)]/40 flex items-center justify-center shrink-0 overflow-hidden">
+                        <img
+                          src={group.logo_url}
+                          alt=""
+                          className="max-h-full max-w-full object-contain"
+                          onError={(e) => {
+                            (e.target as HTMLElement).style.display = "none";
+                          }}
+                        />
+                      </div>
+                    ) : null}
+                  </div>
                   <span className={`text-[11px] font-mono font-bold ${pctClass(group.avg_mtd_pct)}`}>
                     {fmtSignedPct(group.avg_mtd_pct)}
                   </span>
@@ -781,8 +877,19 @@ export default function GroupDashboard() {
                         {index + 1}
                       </td>
                       <td className="px-4 py-2.5">
-                        <div className="font-mono font-bold text-[var(--md-sys-color-primary)]">
-                          {item.ticker}
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <Link
+                            href={`/ownership?tab=saham&ticker=${encodeURIComponent(item.ticker)}`}
+                            className="font-mono font-bold text-[var(--md-sys-color-primary)] hover:underline"
+                          >
+                            {item.ticker}
+                          </Link>
+                          <StockBadges
+                            badges={item.badges}
+                            badge={item.badge}
+                            showConglomerate={false}
+                            size="sm"
+                          />
                         </div>
                         <div className="text-[10px] text-[var(--md-sys-color-on-surface-variant)] max-w-[220px] line-clamp-1">
                           {item.name}

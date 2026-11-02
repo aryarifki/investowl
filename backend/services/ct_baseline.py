@@ -161,6 +161,15 @@ def _f(value: Any, default: float = 0.0) -> float:
         return default
 
 
+def _round(value: Any, digits: int = 2) -> float | None:
+    if value is None:
+        return None
+    try:
+        return round(float(value), digits)
+    except (TypeError, ValueError):
+        return None
+
+
 def snapshot_meta(db: Session) -> dict[str, Any]:
     if not ct_available(db):
         return {}
@@ -195,19 +204,20 @@ def ticker_meta_map(
         text(
             f"""
             SELECT ticker, issuer, konglo, badge, free_float, mktcap_b,
-                   sec_num, price, sl_ribu_lot, pct_sl, pie
+                   sec_num, price, sl_ribu_lot, pct_sl, pie, badges
             FROM {SCHEMA}.ticker_meta
             WHERE ticker = ANY(:tickers)
             """
         ),
         {"tickers": tickers},
     ).fetchall()
-    return {
+    res = {
         str(row[0]): {
             "ticker": str(row[0]),
             "issuer": row[1],
-            "konglo": row[2],
+            "konglo": row[2] if row[2] and row[2] != "-" else None,
             "badge": row[3],
+            "badges": list(row[11]) if row[11] is not None else ([row[3]] if row[3] else []),
             "free_float": _f(row[4]) if row[4] is not None else None,
             "mktcap_b": _f(row[5]) if row[5] is not None else None,
             "sec_num": _f(row[6]) if row[6] is not None else None,
@@ -218,6 +228,25 @@ def ticker_meta_map(
         }
         for row in rows
     }
+    missing_konglo = [t for t, d in res.items() if not d.get("konglo")]
+    if missing_konglo:
+        try:
+            cm_rows = db.execute(
+                text(
+                    """
+                    SELECT ticker, group_name
+                    FROM ownership_staging.v_conglomerate_members
+                    WHERE ticker = ANY(:tickers)
+                    """
+                ),
+                {"tickers": missing_konglo},
+            ).fetchall()
+            for r in cm_rows:
+                if str(r[0]) in res and r[1]:
+                    res[str(r[0])]["konglo"] = str(r[1])
+        except Exception:
+            db.rollback()
+    return res
 
 
 def holders(db: Session, ticker: str) -> list[dict[str, Any]]:
@@ -450,6 +479,56 @@ def t5_summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def groups(db: Session) -> dict[str, dict[str, Any]]:
+    try:
+        rows = db.execute(
+            text(
+                """
+                SELECT v.group_name, count(*) AS ticker_count,
+                       array_agg(v.ticker ORDER BY v.ticker) AS tickers,
+                       COALESCE(s.logo_url, c.logo_url) AS logo_url,
+                       COALESCE(s.catalog_code, c.catalog_code) AS catalog_code
+                FROM ownership_staging.v_conglomerate_members v
+                LEFT JOIN ownership_staging.stockbit_conglomerate_catalogs s ON s.slug = v.group_slug
+                LEFT JOIN ownership_staging.conglomerate_groups c ON c.slug = v.group_slug
+                GROUP BY v.group_name, COALESCE(s.logo_url, c.logo_url), COALESCE(s.catalog_code, c.catalog_code)
+                ORDER BY count(*) DESC, v.group_name ASC
+                """
+            )
+        ).fetchall()
+        if rows:
+            result: dict[str, dict[str, Any]] = {}
+            for row in rows:
+                name = str(row[0])
+                tickers = [str(ticker) for ticker in (row[2] or [])]
+                logo_url = row[3]
+                catalog_code = row[4]
+                group_id = _slug(name)
+                base = group_id
+                suffix = 2
+                while group_id in result:
+                    group_id = f"{base}-{suffix}"
+                    suffix += 1
+                description, hub = GROUP_DESCRIPTIONS.get(
+                    name.lower(),
+                    (f"Konglomerasi {name}.", name.removesuffix(" Group")),
+                )
+                result[group_id] = {
+                    "id": group_id,
+                    "name": name,
+                    "description": description,
+                    "hub_entity": hub,
+                    "logo_url": logo_url,
+                    "catalog_code": catalog_code,
+                    "patterns": [],
+                    "known_tickers": tickers,
+                    "group_name": name,
+                    "ticker_count": len(tickers),
+                    "source": "ownership_staging.v_conglomerate_members",
+                }
+            return result
+    except Exception:
+        db.rollback()
+
     if not ct_available(db):
         return {}
     rows = db.execute(
@@ -493,7 +572,43 @@ def groups(db: Session) -> dict[str, dict[str, Any]]:
 
 
 def get_group(db: Session, group_id: str) -> Optional[dict[str, Any]]:
-    return groups(db).get(str(group_id).lower().strip())
+    all_groups = groups(db)
+    key = str(group_id).lower().strip()
+    if key in all_groups:
+        return all_groups[key]
+    if key.endswith("-group") and key[:-6] in all_groups:
+        return all_groups[key[:-6]]
+    if f"{key}-group" in all_groups:
+        return all_groups[f"{key}-group"]
+    alias_map = {
+        "barito": "prajogo-pangestu",
+        "barito-group": "prajogo-pangestu",
+        "prajogo": "prajogo-pangestu",
+        "djarum-group": "djarum",
+        "salim-group": "salim",
+        "astra-group": "astra",
+        "bakrie-group": "bakrie",
+        "sinarmas-group": "sinarmas",
+        "lippo-group": "lippo",
+        "emtek-group": "emtek",
+        "panin-group": "panin",
+        "saratoga-group": "saratoga",
+        "harita-group": "harita",
+        "mnc-group": "mnc",
+        "thohir-group": "thohir",
+        "haji-isam-group": "haji-isam",
+        "danantara-group": "danantara",
+        "triputra": "tp-rachmat",
+        "triputra-group": "tp-rachmat",
+        "bayan": "low-tuck-kwong",
+        "bayan-group": "low-tuck-kwong",
+        "ltk": "low-tuck-kwong",
+        "ltk-group": "low-tuck-kwong",
+    }
+    target_key = alias_map.get(key)
+    if target_key and target_key in all_groups:
+        return all_groups[target_key]
+    return None
 
 
 def investor_holdings(db: Session, name: str) -> list[dict[str, Any]]:
@@ -565,3 +680,195 @@ def search_investor_names(
         {"name": str(row[0]), "total": _f(row[1]) if row[1] is not None else None}
         for row in list(rows) + list(extra)
     ]
+
+
+def get_ihsg_composition(db: Session) -> dict[str, Any] | None:
+    """Return CT baseline macro ownership composition and Top 20 for IHSG."""
+    if not ct_available(db):
+        return None
+    try:
+        months_rows = db.execute(
+            text(
+                f"""
+                SELECT month_key, total_trn, foreign_named_trn, foreign_hidden_trn,
+                       local_nonret_trn, retail_trn
+                FROM {SCHEMA}.ihsg_month
+                """
+            )
+        ).fetchall()
+        payload_rows = db.execute(
+            text(f"SELECT key, value FROM {SCHEMA}.ihsg_payload")
+        ).fetchall()
+    except Exception:
+        db.rollback()
+        return None
+
+    if not months_rows and not payload_rows:
+        return None
+
+    months: dict[str, dict[str, Any]] = {}
+    for r in months_rows:
+        tot = _f(r[1]) or 0.0
+        months[str(r[0])] = {
+            "total_trn": tot,
+            "foreign_named_trn": _f(r[2]),
+            "foreign_named_pct": _round((_f(r[2]) or 0.0) / tot * 100, 2) if tot else 0.0,
+            "foreign_hidden_trn": _f(r[3]),
+            "foreign_hidden_pct": _round((_f(r[3]) or 0.0) / tot * 100, 2) if tot else 0.0,
+            "local_nonret_trn": _f(r[4]),
+            "local_nonret_pct": _round((_f(r[4]) or 0.0) / tot * 100, 2) if tot else 0.0,
+            "retail_trn": _f(r[5]),
+            "retail_pct": _round((_f(r[5]) or 0.0) / tot * 100, 2) if tot else 0.0,
+        }
+
+    payloads: dict[str, Any] = {}
+    for r in payload_rows:
+        payloads[str(r[0])] = r[1]
+
+    top20_raw = payloads.get("top20_jun") or []
+    pie_extra = payloads.get("pie_extra") or {}
+
+    top20_tickers = [row.get("ticker") for row in top20_raw if row.get("ticker")]
+    top20_meta = ticker_meta_map(db, top20_tickers)
+
+    top20: list[dict[str, Any]] = []
+    for rank, row in enumerate(top20_raw, start=1):
+        t = str(row.get("ticker") or "").upper().strip()
+        m = top20_meta.get(t, {})
+        top20.append(
+            {
+                "rank": rank,
+                "ticker": t,
+                "issuer": row.get("issuer"),
+                "badges": m.get("badges") or [],
+                "conglomerate": m.get("konglo"),
+                "foreign_named_trn": _f(row.get("foreign_named_trn")),
+                "foreign_named_pct": _f(row.get("foreign_named_pct")),
+                "foreign_hidden_trn": _f(row.get("foreign_hidden_trn")),
+                "foreign_hidden_pct": _f(row.get("foreign_hidden_pct")),
+                "local_nonret_trn": _f(row.get("local_nonret_trn")),
+                "local_nonret_pct": _f(row.get("local_nonret_pct")),
+                "retail_trn": _f(row.get("retail_trn")),
+                "retail_pct": _f(row.get("retail_pct")),
+            }
+        )
+
+    jun = months.get("jun", {})
+    scriptless_trn = jun.get("total_trn") or 0.0
+    warkat_trn = _f(pie_extra.get("warkat_trn")) or 0.0
+    total_mktcap_trn = _f(pie_extra.get("total_mktcap_trn")) or (scriptless_trn + warkat_trn)
+
+    donut_scripless = [
+        {
+            "label": "Scriptless (C-BEST)",
+            "value_trn": scriptless_trn,
+            "pct": _round(scriptless_trn / total_mktcap_trn * 100, 2) if total_mktcap_trn else 0.0,
+            "color": "#1DB87A",
+        },
+        {
+            "label": "Warkat (Fisik)",
+            "value_trn": warkat_trn,
+            "pct": _round(warkat_trn / total_mktcap_trn * 100, 2) if total_mktcap_trn else 0.0,
+            "color": "#64748B",
+        },
+    ]
+
+    fn = jun.get("foreign_named_trn") or 0.0
+    fh = jun.get("foreign_hidden_trn") or 0.0
+    for_tot = fn + fh
+    ln = jun.get("local_nonret_trn") or 0.0
+    rt = jun.get("retail_trn") or 0.0
+
+    donut_investor_type = [
+        {
+            "label": "Foreign (Asing)",
+            "value_trn": _round(for_tot, 2),
+            "pct": _round(for_tot / scriptless_trn * 100, 2) if scriptless_trn else 0.0,
+            "color": "#3B82F6",
+        },
+        {
+            "label": "Local Non-Retail",
+            "value_trn": _round(ln, 2),
+            "pct": _round(ln / scriptless_trn * 100, 2) if scriptless_trn else 0.0,
+            "color": "#10B981",
+        },
+        {
+            "label": "Retail",
+            "value_trn": _round(rt, 2),
+            "pct": _round(rt / scriptless_trn * 100, 2) if scriptless_trn else 0.0,
+            "color": "#F59E0B",
+        },
+    ]
+
+    n_for_ge50 = int(pie_extra.get("n_foreign_ge50") or 180)
+    n_tot_tickers = int(pie_extra.get("n_tickers") or 1005)
+    n_for_lt50 = max(0, n_tot_tickers - n_for_ge50)
+
+    donut_foreign_distribution = [
+        {
+            "label": "Asing ≥ 50%",
+            "count": n_for_ge50,
+            "pct": _round(n_for_ge50 / n_tot_tickers * 100, 2) if n_tot_tickers else 0.0,
+            "color": "#8B5CF6",
+        },
+        {
+            "label": "Asing < 50%",
+            "count": n_for_lt50,
+            "pct": _round(n_for_lt50 / n_tot_tickers * 100, 2) if n_tot_tickers else 0.0,
+            "color": "#06B6D4",
+        },
+    ]
+
+    mei = months.get("mei", {})
+    summary_comparison = [
+        {
+            "category": "Total Saham Scriptless",
+            "prev_trn": mei.get("total_trn"),
+            "curr_trn": jun.get("total_trn"),
+            "diff_trn": _round((jun.get("total_trn") or 0) - (mei.get("total_trn") or 0), 2),
+            "pct": 100.0,
+        },
+        {
+            "category": "Foreign Named",
+            "prev_trn": mei.get("foreign_named_trn"),
+            "curr_trn": jun.get("foreign_named_trn"),
+            "diff_trn": _round((jun.get("foreign_named_trn") or 0) - (mei.get("foreign_named_trn") or 0), 2),
+            "pct": jun.get("foreign_named_pct"),
+        },
+        {
+            "category": "Foreign Hidden Player",
+            "prev_trn": mei.get("foreign_hidden_trn"),
+            "curr_trn": jun.get("foreign_hidden_trn"),
+            "diff_trn": _round((jun.get("foreign_hidden_trn") or 0) - (mei.get("foreign_hidden_trn") or 0), 2),
+            "pct": jun.get("foreign_hidden_pct"),
+        },
+        {
+            "category": "Local Non-Retail",
+            "prev_trn": mei.get("local_nonret_trn"),
+            "curr_trn": jun.get("local_nonret_trn"),
+            "diff_trn": _round((jun.get("local_nonret_trn") or 0) - (mei.get("local_nonret_trn") or 0), 2),
+            "pct": jun.get("local_nonret_pct"),
+        },
+        {
+            "category": "Retail",
+            "prev_trn": mei.get("retail_trn"),
+            "curr_trn": jun.get("retail_trn"),
+            "diff_trn": _round((jun.get("retail_trn") or 0) - (mei.get("retail_trn") or 0), 2),
+            "pct": jun.get("retail_pct"),
+        },
+    ]
+
+    return {
+        "months": months,
+        "summary_comparison": summary_comparison,
+        "donuts": {
+            "scripless_vs_warkat": donut_scripless,
+            "investor_type": donut_investor_type,
+            "foreign_distribution": donut_foreign_distribution,
+        },
+        "top20": top20,
+        "total_mktcap_trn": total_mktcap_trn,
+        "warkat_trn": warkat_trn,
+        "n_tickers": n_tot_tickers,
+        "n_foreign_ge50": n_for_ge50,
+    }

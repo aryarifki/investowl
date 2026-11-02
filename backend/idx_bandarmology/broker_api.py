@@ -101,6 +101,11 @@ def _get(path: str) -> Any:
     return resp.json()
 
 
+def api_get(path: str) -> Any:
+    """Public read-only GET wrapper for internal backfill jobs."""
+    return _get(path)
+
+
 def _cached(key: str, fn: Callable[[], Any]) -> Any:
     now = time.time()
     hit = _cache.get(key)
