@@ -396,16 +396,11 @@ def sync_conglomerate_catalogs(conn_or_session) -> dict[str, Any]:
 
 
 def _invalidate_group_caches() -> None:
-    """Clear Redis caches for ownership groups and network graph."""
+    """Clear Redis and in-memory caches for ownership groups and network graph."""
     try:
-        import redis
-        from core.cache import get_redis_client
-        r = get_redis_client()
-        if r:
-            for pattern in ["ownership_groups*", "ownership_group_detail*", "shareholders*"]:
-                keys = list(r.scan_iter(match=pattern, count=100))
-                if keys:
-                    r.delete(*keys)
-                    logger.info(f"Invalidated {len(keys)} Redis keys matching {pattern}")
+        from core.cache import cache
+        for pattern in ["ownership_groups*", "ownership_group_detail*", "shareholders*"]:
+            deleted = cache.invalidate_by_pattern(pattern)
+            logger.info(f"Invalidated {deleted} cache entries matching {pattern}")
     except Exception as exc:
         logger.debug(f"Redis cache invalidation skipped or failed: {exc}")
