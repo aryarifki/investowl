@@ -372,7 +372,7 @@ export default function GroupDashboard() {
                 <Badge tone="up">Baseline CT (statis)</Badge>
               ) : null}
               {detail?.group.catalog_code ? (
-                <Badge tone="neutral">Stockbit ({detail.group.catalog_code})</Badge>
+                <Badge tone="neutral">Katalog ({detail.group.catalog_code})</Badge>
               ) : null}
               <span className="text-[10px] font-mono text-[var(--md-sys-color-on-surface-variant)]">
                 Harga per {fmtDate(groupsData.as_of)}
@@ -398,7 +398,7 @@ export default function GroupDashboard() {
                 </h2>
                 {detail?.group.catalog_code ? (
                   <span className="text-[10px] font-mono text-[var(--md-sys-color-primary)] font-semibold">
-                    Stockbit Catalog: {detail.group.catalog_code}
+                    Katalog: {detail.group.catalog_code}
                   </span>
                 ) : null}
               </div>
@@ -460,7 +460,7 @@ export default function GroupDashboard() {
               onClick={handleSyncCatalog}
               disabled={isSyncing}
               className="px-3 py-2.5 rounded-xl border border-[var(--md-sys-color-outline-variant)] bg-[var(--md-sys-color-surface-container-high)] hover:bg-[var(--md-sys-color-primary-container)] text-xs font-medium text-[var(--md-sys-color-on-surface)] flex items-center justify-center gap-1.5 transition-colors disabled:opacity-50 h-[38px] cursor-pointer"
-              title="Sinkronisasi Katalog Konglomerasi dari Stockbit Exodus"
+              title="Sinkronisasi Katalog Konglomerasi Otomatis"
             >
               <Icon
                 icon={isSyncing ? "ph:spinner-gap-bold" : "ph:arrows-clockwise-bold"}
