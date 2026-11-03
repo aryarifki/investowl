@@ -104,8 +104,17 @@ export const useAppStore = create<AppState>()(
     }),
     {
       name: "investowl-global-state",
-      version: 2, // Reset data lama dari local storage agar selalu sync data terbaru
+      version: 3, // Version 3: Memastikan default broker window/lookback adalah 20 hari untuk semua pengunjung
       storage: createJSONStorage(() => localStorage),
+      migrate: (persistedState: any, version: number) => {
+        if (!persistedState || version < 3) {
+          return {
+            ...(persistedState || {}),
+            windowDays: 20,
+          };
+        }
+        return persistedState;
+      },
       partialize: (state) => {
         // Mengecualikan analysisDate, isDateManual, sidebarOpen, cacheLoading, dan lastSyncTimestamp dari local storage persistence
         const {

@@ -1,7 +1,7 @@
 """Ingest normalized Stockbit Exodus payloads into ``ownership_staging``.
 
-This script writes only to the isolated staging schema. It does not touch
-``public``, ``ct_baseline``, the signal tables, the routers, or the scheduler.
+This script writes to the ``ownership_staging`` schema. It does not touch
+``public``, ``ct_baseline``, the signal tables, or the ML model scheduler.
 
 Usage (from ``/root/investowl/backend``)::
 

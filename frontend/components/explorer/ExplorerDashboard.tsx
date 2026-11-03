@@ -2,6 +2,7 @@
 
 import React, { useDeferredValue, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
+import { useRouter, useSearchParams } from "next/navigation";
 import useSWR from "swr";
 import { Icon } from "@iconify/react";
 
@@ -23,6 +24,7 @@ import {
   fmtSignedPct,
   toneFor,
 } from "@/components/research/format";
+import { StockBadges } from "@/components/research/StockBadges";
 
 interface Condition {
   id: string;
@@ -51,6 +53,10 @@ interface StockRow {
   ticker: string;
   name: string;
   sector: string;
+  badges?: string[];
+  badge?: string | null;
+  conglomerate?: string | null;
+  konglo?: string | null;
   holder_count: number;
   total_pct: number;
   controlling_pct: number;
@@ -288,8 +294,12 @@ function SortHeader({
   );
 }
 
-export default function ExplorerDashboard() {
-  const [mode, setMode] = useState<Mode>("stocks");
+export default function ExplorerDashboard({ embedded = false }: { embedded?: boolean } = {}) {
+  const router = useRouter();
+  const searchParams = useSearchParams();
+  const modeParam = searchParams.get("mode");
+  const initialMode: Mode = modeParam === "investors" ? "investors" : "stocks";
+  const [mode, setMode] = useState<Mode>(initialMode);
   const [condition, setCondition] = useState("all");
   const [query, setQuery] = useState("");
   const [filters, setFilters] = useState<Filters>({ ...EMPTY_FILTERS });
@@ -298,6 +308,14 @@ export default function ExplorerDashboard() {
   const [limit, setLimit] = useState(50);
   const [offset, setOffset] = useState(0);
   const deferredQuery = useDeferredValue(query.trim());
+
+  useEffect(() => {
+    if (modeParam === "investors" && mode !== "investors") {
+      setMode("investors");
+    } else if (modeParam === "stocks" && mode !== "stocks") {
+      setMode("stocks");
+    }
+  }, [modeParam]);
 
   useEffect(() => {
     setOffset(0);
@@ -540,6 +558,9 @@ export default function ExplorerDashboard() {
     setSort("default");
     setOrder("desc");
     setOffset(0);
+    const params = new URLSearchParams(window.location.search);
+    params.set("mode", nextMode);
+    router.replace(`/explorer?${params.toString()}`, { scroll: false });
   };
 
   const resetAll = () => {
@@ -632,25 +653,36 @@ export default function ExplorerDashboard() {
   };
 
   return (
-    <div className="max-w-7xl mx-auto space-y-4">
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-        <div className="flex items-center gap-3.5">
-          <div className="w-11 h-11 sm:w-12 sm:h-12 rounded-2xl bg-[var(--md-sys-color-surface-container)] text-[var(--md-sys-color-primary)] flex items-center justify-center shrink-0 border border-[var(--md-sys-color-outline-variant)] shadow-2xs">
-            <Icon icon="ph:funnel-duotone" width="26" />
-          </div>
-          <div>
-            <div className="inline-flex items-center gap-2 text-[9px] font-mono font-bold text-[var(--md-sys-color-primary)] uppercase tracking-wider mb-0.5">
-              <span>OWNERSHIP EXPLORER</span>
-              <span className="opacity-40">•</span>
-              <span>SCREENER</span>
+    <div className={embedded ? "space-y-4" : "max-w-7xl mx-auto space-y-4"}>
+      {!embedded && (
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="flex items-center gap-3.5">
+            <div className="w-11 h-11 sm:w-12 sm:h-12 rounded-2xl bg-[var(--md-sys-color-surface-container)] text-[var(--md-sys-color-primary)] flex items-center justify-center shrink-0 border border-[var(--md-sys-color-outline-variant)] shadow-2xs">
+              <Icon icon="ph:funnel-duotone" width="26" />
             </div>
-            <h1 className="text-xl sm:text-2xl font-extrabold tracking-tight">
-              Explorer Kepemilikan
-            </h1>
+            <div>
+              <div className="inline-flex items-center gap-2 text-[9px] font-mono font-bold text-[var(--md-sys-color-primary)] uppercase tracking-wider mb-0.5">
+                <span>OWNERSHIP EXPLORER</span>
+                <span className="opacity-40">•</span>
+                <span>SCREENER</span>
+              </div>
+              <h1 className="text-xl sm:text-2xl font-extrabold tracking-tight">
+                Explorer Kepemilikan
+              </h1>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 flex-wrap">
+            <ResearchTabs />
+            <Link
+              href="/explorer?source=parity"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--md-sys-color-outline-variant)] bg-[var(--md-sys-color-surface-container)] px-2.5 py-1.5 text-[10px] sm:text-[11px] font-bold text-[var(--md-sys-color-on-surface-variant)] hover:text-[var(--md-sys-color-on-surface)]"
+            >
+              <Icon icon="ph:chart-polar-duotone" width="14" />
+              Parity Explorer
+            </Link>
           </div>
         </div>
-        <ResearchTabs />
-      </div>
+      )}
 
       <Card className="p-4 sm:p-5">
         <div className="flex flex-col xl:flex-row xl:items-end justify-between gap-4">
@@ -673,9 +705,8 @@ export default function ExplorerDashboard() {
                 : "Menyiapkan screener..."}
             </h2>
             <p className="mt-1 text-[11px] text-[var(--md-sys-color-on-surface-variant)] max-w-2xl leading-relaxed">
-              Filter server-side berbasis snapshot pemegang saham, harga, dan foreign
-              flow. Sorting, pagination, dan export CSV tersedia. Delta kepemilikan,
-              T5, SID history, dan G/L belum tersedia.
+              Filter server-side terhubung ke SQL view terindeks ownership_staging dan company_shareholders.
+              Kondisi Big Player, mutasi majorholder, dan akumulasi asing kini tersedia.
             </p>
           </div>
 
@@ -1158,12 +1189,20 @@ export default function ExplorerDashboard() {
                       className="hover:bg-[var(--md-sys-color-surface-container-high)]/40"
                     >
                       <td className="px-4 py-2.5">
-                        <Link
-                          href={`/ownership?tab=saham&ticker=${encodeURIComponent(row.ticker)}`}
-                          className="font-mono font-bold text-[var(--md-sys-color-primary)] hover:underline"
-                        >
-                          {row.ticker}
-                        </Link>
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <Link
+                            href={`/ownership?tab=saham&ticker=${encodeURIComponent(row.ticker)}`}
+                            className="font-mono font-bold text-[var(--md-sys-color-primary)] hover:underline"
+                          >
+                            {row.ticker}
+                          </Link>
+                          <StockBadges
+                            badges={row.badges}
+                            badge={row.badge}
+                            conglomerate={row.conglomerate || row.konglo}
+                            size="sm"
+                          />
+                        </div>
                         <div className="text-[10px] text-[var(--md-sys-color-on-surface-variant)] max-w-[230px] line-clamp-1">
                           {row.name}
                         </div>

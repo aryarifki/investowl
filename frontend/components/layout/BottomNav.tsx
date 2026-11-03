@@ -69,7 +69,7 @@ export default function BottomNav() {
           <div className={iconWrapper(isResearch)}>
             <Icon icon={isResearch ? "ph:chart-pie-slice-fill" : "ph:chart-pie-slice-duotone"} width="20" />
           </div>
-          <span className="text-[10px] mt-0.5 font-medium tracking-tight">Ownership</span>
+          <span className="text-[10px] mt-0.5 font-medium tracking-tight">Riset</span>
         </Link>
       </div>
     </nav>

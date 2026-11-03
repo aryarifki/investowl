@@ -69,7 +69,7 @@ def _forward_return_frame(
     return df[["ticker", "date", "close", *[f"fwd_return_{h}d" for h in horizons]]]
 
 
-def broker_profile_flow_table(ticker: str, lookback_days: int = 30) -> pd.DataFrame:
+def broker_profile_flow_table(ticker: str, lookback_days: int = 20) -> pd.DataFrame:
     """Net broker flow grouped by behavioral profile."""
     activity = storage.read_broker_activity([ticker])
     if activity.empty:
@@ -116,7 +116,7 @@ def broker_profile_flow_table(ticker: str, lookback_days: int = 30) -> pd.DataFr
     return pd.DataFrame(rows)
 
 
-def smart_money_daily_flow(ticker: str, lookback_days: int = 30) -> pd.DataFrame:
+def smart_money_daily_flow(ticker: str, lookback_days: int = 20) -> pd.DataFrame:
     """Daily smart-money net flow and cumulative net flow."""
     activity = storage.read_broker_activity([ticker])
     if activity.empty:
@@ -134,7 +134,7 @@ def smart_money_daily_flow(ticker: str, lookback_days: int = 30) -> pd.DataFrame
     return daily.reset_index(drop=True)
 
 
-def plot_smart_money_daily_flow(ticker: str, lookback_days: int = 30) -> plt.Figure:
+def plot_smart_money_daily_flow(ticker: str, lookback_days: int = 20) -> plt.Figure:
     daily = smart_money_daily_flow(ticker, lookback_days=lookback_days)
     fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(11, 5.5), sharex=True, gridspec_kw={"height_ratios": [2, 1]})
     if daily.empty:

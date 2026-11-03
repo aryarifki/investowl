@@ -626,7 +626,7 @@ def get_sector_history(
 @router.get("/{ticker}", summary="Deep Dive Analitik Foreign Flow Emiten (3-Tier JIT Engine)")
 def get_foreign_flow_analytics(
     ticker: str,
-    lookback_days: int = Query(60, ge=20, le=250),
+    lookback_days: int = Query(20, ge=20, le=250),
     background_tasks: BackgroundTasks = BackgroundTasks(),
     db: Session = Depends(get_db),
 ):

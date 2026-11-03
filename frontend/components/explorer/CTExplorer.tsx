@@ -1,7 +1,8 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
+import { useRouter, useSearchParams } from "next/navigation";
 import useSWR from "swr";
 import { Icon } from "@iconify/react";
 
@@ -16,6 +17,7 @@ import {
   SectionTitle,
 } from "@/components/research/ui";
 import { fmtNumber, toneFor } from "@/components/research/format";
+import { StockBadges } from "@/components/research/StockBadges";
 
 type Mode = "stocks" | "investors";
 type Category = "kepemilikan" | "transaksi" | "advanced";
@@ -61,6 +63,10 @@ interface ExplorerRow {
   ticker?: string;
   issuer?: string;
   name?: string;
+  badges?: string[];
+  badge?: string | null;
+  conglomerate?: string | null;
+  konglo?: string | null;
   lf?: string;
   lf_label?: string;
   market_cap_b?: number | null;
@@ -323,8 +329,12 @@ function toggleValue(values: string[], value: string): string[] {
   return values.filter((item) => item !== value);
 }
 
-export default function CTExplorer() {
-  const [mode, setMode] = useState<Mode>("stocks");
+export default function CTExplorer({ embedded = false }: { embedded?: boolean } = {}) {
+  const router = useRouter();
+  const searchParams = useSearchParams();
+  const modeParam = searchParams.get("mode");
+  const initialMode: Mode = modeParam === "investors" ? "investors" : "stocks";
+  const [mode, setMode] = useState<Mode>(initialMode);
   const [category, setCategory] = useState<Category>("kepemilikan");
   const [condition, setCondition] = useState("bertambah");
   const [ownershipRanges, setOwnershipRanges] = useState<string[]>([">10"]);
@@ -340,6 +350,14 @@ export default function CTExplorer() {
   const [order, setOrder] = useState<SortOrder>("desc");
   const [limit, setLimit] = useState(50);
   const [offset, setOffset] = useState(0);
+
+  useEffect(() => {
+    if (modeParam === "investors" && mode !== "investors") {
+      setMode("investors");
+    } else if (modeParam === "stocks" && mode !== "stocks") {
+      setMode("stocks");
+    }
+  }, [modeParam]);
 
   const isSidCondition = condition === "sidNaik" || condition === "sidTurun";
   const isPortfolioCondition =
@@ -419,6 +437,9 @@ export default function CTExplorer() {
     setCondition(defaultCondition(nextMode, category));
     setSort("default");
     setOffset(0);
+    const params = new URLSearchParams(window.location.search);
+    params.set("mode", nextMode);
+    router.replace(`/explorer?${params.toString()}`, { scroll: false });
   };
 
   const changeCategory = (nextCategory: Category) => {
@@ -540,40 +561,42 @@ export default function CTExplorer() {
   const originTypes = origin === "Local" ? localTypes : foreignTypes;
 
   return (
-    <div className="max-w-7xl mx-auto space-y-4">
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-        <div className="flex items-center gap-3.5">
-          <div className="w-11 h-11 sm:w-12 sm:h-12 rounded-2xl bg-[var(--md-sys-color-surface-container)] text-[var(--md-sys-color-primary)] flex items-center justify-center shrink-0 border border-[var(--md-sys-color-outline-variant)] shadow-2xs">
-            <Icon icon="ph:funnel-duotone" width="26" />
-          </div>
-          <div>
-            <div className="inline-flex items-center gap-2 text-[9px] font-mono font-bold text-[var(--md-sys-color-primary)] uppercase tracking-wider mb-0.5">
-              <span>OWNERSHIP EXPLORER</span>
-              <span className="opacity-40">•</span>
-              <span>CREATIVE TRADER PARITY</span>
+    <div className={embedded ? "space-y-4" : "max-w-7xl mx-auto space-y-4"}>
+      {!embedded && (
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="flex items-center gap-3.5">
+            <div className="w-11 h-11 sm:w-12 sm:h-12 rounded-2xl bg-[var(--md-sys-color-surface-container)] text-[var(--md-sys-color-primary)] flex items-center justify-center shrink-0 border border-[var(--md-sys-color-outline-variant)] shadow-2xs">
+              <Icon icon="ph:funnel-duotone" width="26" />
             </div>
-            <h1 className="text-xl sm:text-2xl font-extrabold tracking-tight">
-              Explorer Kepemilikan
-            </h1>
+            <div>
+              <div className="inline-flex items-center gap-2 text-[9px] font-mono font-bold text-[var(--md-sys-color-primary)] uppercase tracking-wider mb-0.5">
+                <span>OWNERSHIP EXPLORER</span>
+                <span className="opacity-40">•</span>
+                <span>CT PARITY</span>
+              </div>
+              <h1 className="text-xl sm:text-2xl font-extrabold tracking-tight">
+                Explorer Kepemilikan
+              </h1>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 flex-wrap">
+            <ResearchTabs />
+            <Link
+              href="/explorer?source=snapshot"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--md-sys-color-outline-variant)] bg-[var(--md-sys-color-surface-container)] px-2.5 py-1.5 text-[10px] sm:text-[11px] font-bold text-[var(--md-sys-color-on-surface-variant)] hover:text-[var(--md-sys-color-on-surface)]"
+            >
+              <Icon icon="ph:database-duotone" width="14" />
+              Snapshot
+            </Link>
           </div>
         </div>
-        <div className="flex items-center gap-2 flex-wrap">
-          <ResearchTabs />
-          <Link
-            href="/explorer?source=snapshot"
-            className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--md-sys-color-outline-variant)] bg-[var(--md-sys-color-surface-container)] px-2.5 py-1.5 text-[10px] sm:text-[11px] font-bold text-[var(--md-sys-color-on-surface-variant)] hover:text-[var(--md-sys-color-on-surface)]"
-          >
-            <Icon icon="ph:database-duotone" width="14" />
-            Snapshot
-          </Link>
-        </div>
-      </div>
+      )}
 
       <Card className="p-4 sm:p-5 space-y-4">
         <div className="flex flex-col xl:flex-row xl:items-end justify-between gap-4">
           <div>
             <div className="flex items-center gap-2 flex-wrap">
-              <Badge tone="primary">Creative Trader</Badge>
+              <Badge tone="primary">CT</Badge>
               <Badge>{mode === "stocks" ? "By Stocks" : "By Investors"}</Badge>
               <span className="text-[10px] font-mono text-[var(--md-sys-color-on-surface-variant)]">
                 {data?.condition_label ?? CONSTANT_CONDITION_LABELS[condition] ?? condition}
@@ -588,7 +611,7 @@ export default function CTExplorer() {
               {data ? `${fmtNumber(total)} hasil` : "Menyiapkan explorer..."}
             </h2>
             <p className="mt-1 text-[11px] text-[var(--md-sys-color-on-surface-variant)] max-w-2xl leading-relaxed">
-              Screener server-side dari baseline Creative Trader: kepemilikan, transaksi T5,
+              Screener server-side dari baseline CT: kepemilikan, transaksi T5,
               SID, market cap, dan G/L peak-capital.
               {data?.period?.last_update_date
                 ? ` Tanggal update ${data.period.last_update_date}.`
@@ -856,7 +879,7 @@ export default function CTExplorer() {
             <EmptyState
               icon="ph:funnel-duotone"
               title="Tidak ada hasil"
-              description="Kombinasi default Creative Trader memang bisa menghasilkan 0 baris. Longgarkan rentang kepemilikan, ganti market cap, atau tambah tipe investor."
+              description="Kombinasi default CT memang bisa menghasilkan 0 baris. Longgarkan rentang kepemilikan, ganti market cap, atau tambah tipe investor."
             />
           </div>
         ) : null}
@@ -960,7 +983,7 @@ export default function CTExplorer() {
           <DataNote>
             <ul className="list-disc pl-4 space-y-1">
               {(data?.data_quality?.notes ?? [
-                "Explorer dihitung server-side dari baseline Creative Trader.",
+                "Explorer dihitung server-side dari baseline CT.",
                 "G/L memakai peak-capital dan tidak masuk jalur sinyal.",
               ]).map((note) => (
                 <li key={note}>{note}</li>
@@ -1073,12 +1096,20 @@ function buildColumns(
       sort: "ticker",
       render: (row) =>
         row.ticker ? (
-          <Link
-            href={`/ownership?tab=saham&ticker=${encodeURIComponent(row.ticker)}`}
-            className="font-mono font-bold text-[var(--md-sys-color-primary)] hover:underline"
-          >
-            {row.ticker}
-          </Link>
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <Link
+              href={`/ownership?tab=saham&ticker=${encodeURIComponent(row.ticker)}`}
+              className="font-mono font-bold text-[var(--md-sys-color-primary)] hover:underline"
+            >
+              {row.ticker}
+            </Link>
+            <StockBadges
+              badges={row.badges}
+              badge={row.badge}
+              conglomerate={row.conglomerate || row.konglo}
+              size="sm"
+            />
+          </div>
         ) : (
           "—"
         ),

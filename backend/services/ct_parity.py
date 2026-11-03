@@ -459,7 +459,7 @@ def load_context(db: Session) -> Optional[dict[str, Any]]:
         text(
             f"""
             SELECT ticker, issuer, konglo, badge, free_float, mktcap_b,
-                   sec_num, price, sl_ribu_lot, pct_sl
+                   sec_num, price, sl_ribu_lot, pct_sl, badges
             FROM {ct.SCHEMA}.ticker_meta
             """
         )
@@ -467,8 +467,9 @@ def load_context(db: Session) -> Optional[dict[str, Any]]:
         tickers[str(row[0]).upper()] = {
             "ticker": str(row[0]).upper(),
             "issuer": row[1] or str(row[0]).upper(),
-            "konglo": row[2],
+            "konglo": row[2] if row[2] != "-" else None,
             "badge": row[3],
+            "badges": list(row[10]) if row[10] is not None else ([row[3]] if row[3] else []),
             "free_float": _round(row[4]),
             "mktcap_b": _round(row[5]),
             "sec_num": _round(row[6]),
@@ -1005,6 +1006,10 @@ def _stock_common(entry: dict[str, Any], context: dict[str, Any]) -> dict[str, A
         "price": _round(price, 4),
         "close": _round(close, 4),
         "mtd_pct": _round(mtd, 4),
+        "badges": entry.get("badges") or [],
+        "badge": entry.get("badge"),
+        "conglomerate": entry.get("konglo"),
+        "konglo": entry.get("konglo"),
     }
 
 

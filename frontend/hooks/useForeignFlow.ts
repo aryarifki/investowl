@@ -13,7 +13,7 @@ const fetcher = async (url: string) => {
   return res.json();
 };
 
-export function useForeignFlowAnalytics(ticker: string, lookbackDays: number = 60) {
+export function useForeignFlowAnalytics(ticker: string, lookbackDays: number = 20) {
   const { data, error, isLoading, isValidating, mutate } = useSWR(
     ticker ? `/api/foreign-flow/${ticker}?lookback_days=${lookbackDays}` : null,
     fetcher,

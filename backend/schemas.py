@@ -120,6 +120,13 @@ class UserRead(UserBase):
 class UserWatchlistUpdate(BaseModel):
     watchlist: list[str]
 
+class AuthGateStatus(BaseModel):
+    require_login_full_feature: bool
+
+class AuthGateUpdateRequest(BaseModel):
+    require_login_full_feature: bool
+    admin_email: str | None = None
+
 
 # ══════════════════════════════════════════════════════════
 # Broker Whales Tracker Schemas

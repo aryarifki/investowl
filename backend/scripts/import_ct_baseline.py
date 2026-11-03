@@ -73,6 +73,7 @@ CREATE TABLE {SCHEMA}.ticker_meta (
     issuer TEXT,
     konglo TEXT,
     badge TEXT,
+    badges TEXT[],
     free_float DOUBLE PRECISION,
     mktcap_b DOUBLE PRECISION,
     sec_num DOUBLE PRECISION,
@@ -258,7 +259,8 @@ def import_snapshot(source: Path) -> None:
         ticker = str(ticker).upper().strip()
         meta = payload.get("meta") or {}
         konglo = (meta.get("konglo") or "").strip() or None
-        badge = meta.get("badge")
+        badges = meta.get("badges") or []
+        badge = meta.get("badge") or (badges[0] if badges else None)
         if isinstance(badge, list):
             badge = ",".join(str(item) for item in badge if item)
         ticker_rows.append(
@@ -267,6 +269,7 @@ def import_snapshot(source: Path) -> None:
                 payload.get("issuer"),
                 konglo,
                 badge,
+                badges,
                 meta.get("free_float"),
                 meta.get("mktcap"),
                 meta.get("sec_num"),
@@ -444,6 +447,7 @@ def import_snapshot(source: Path) -> None:
                     "issuer",
                     "konglo",
                     "badge",
+                    "badges",
                     "free_float",
                     "mktcap_b",
                     "sec_num",

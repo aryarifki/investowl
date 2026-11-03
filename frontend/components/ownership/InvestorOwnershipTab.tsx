@@ -17,6 +17,7 @@ import {
   StatCard,
 } from "@/components/research/ui";
 import { fmtDate, fmtPct, fmtSignedPct, toneFor } from "@/components/research/format";
+import { StockBadges } from "@/components/research/StockBadges";
 
 interface InvestorSearchItem {
   name: string;
@@ -44,6 +45,10 @@ interface InvestorSearchResponse {
 interface InvestorHolding {
   ticker: string;
   issuer: string;
+  badges?: string[];
+  badge?: string | null;
+  conglomerate?: string | null;
+  konglo?: string | null;
   lf: string;
   sl_mei: number | null;
   pct_mei: number | null;
@@ -207,7 +212,7 @@ export default function InvestorOwnershipTab() {
         <SectionTitle
           icon="ph:users-three-duotone"
           title="By Investor"
-          subtitle="Snapshot Creative Trader · 5.262 investor"
+          subtitle="Snapshot CT · 5.262 investor"
         />
         <div className="relative mt-3">
           <Icon
@@ -289,7 +294,7 @@ export default function InvestorOwnershipTab() {
               <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
                 <div className="min-w-0">
                   <div className="flex items-center gap-2 flex-wrap">
-                    <Badge tone="primary">Creative Trader</Badge>
+                    <Badge tone="primary">CT</Badge>
                     <Badge>{detail.lf_label || detail.lf || "Tipe investor —"}</Badge>
                     <Badge tone="neutral">{detail.holdings.length} saham</Badge>
                   </div>
@@ -358,7 +363,12 @@ export default function InvestorOwnershipTab() {
                   icon="ph:briefcase-duotone"
                   title="Portofolio Saham"
                   subtitle={`${detail.period.month_prev} → ${detail.period.month_curr} · nilai memakai harga ${detail.period.last_update_date ?? "terakhir"}`}
-                  action={<Badge>{detail.holdings.length} baris</Badge>}
+                  action={
+                    <div className="flex items-center gap-1.5">
+                      <Badge tone="neutral">CT Aliased Baseline</Badge>
+                      <Badge>{detail.holdings.length} baris</Badge>
+                    </div>
+                  }
                 />
               </div>
               <div className="overflow-x-auto">
@@ -387,12 +397,20 @@ export default function InvestorOwnershipTab() {
                           {index + 1}
                         </td>
                         <td className="px-3 py-2.5">
-                          <Link
-                            href={`/ownership?tab=saham&ticker=${encodeURIComponent(row.ticker)}`}
-                            className="font-mono font-bold text-[var(--md-sys-color-primary)] hover:underline"
-                          >
-                            {row.ticker}
-                          </Link>
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <Link
+                              href={`/ownership?tab=saham&ticker=${encodeURIComponent(row.ticker)}`}
+                              className="font-mono font-bold text-[var(--md-sys-color-primary)] hover:underline"
+                            >
+                              {row.ticker}
+                            </Link>
+                            <StockBadges
+                              badges={row.badges}
+                              badge={row.badge}
+                              conglomerate={row.conglomerate || row.konglo}
+                              size="sm"
+                            />
+                          </div>
                           <div className="text-[10px] text-[var(--md-sys-color-on-surface-variant)] max-w-[260px] line-clamp-1">
                             {row.issuer}
                           </div>
@@ -514,7 +532,7 @@ export default function InvestorOwnershipTab() {
               <SectionTitle
                 icon="ph:database-duotone"
                 title="Kualitas data"
-                subtitle="Batas interpretasi baseline Creative Trader"
+                subtitle="Batas interpretasi baseline CT"
               />
               <div className="mt-3 space-y-2.5">
                 <DataNote>
@@ -540,7 +558,7 @@ export default function InvestorOwnershipTab() {
           <EmptyState
             icon="ph:user-circle-duotone"
             title="Pilih investor"
-            description="Cari nama investor di panel kiri. Data portofolio, T5 lintas saham, dan G/L peak-capital dihitung dari baseline Creative Trader."
+            description="Cari nama investor di panel kiri. Data portofolio, T5 lintas saham, dan G/L peak-capital dihitung dari baseline CT."
           />
         ) : null}
       </div>

@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useSearchParams } from "next/navigation";
 import { Icon } from "@iconify/react";
 
 const ITEMS = [
@@ -27,6 +27,7 @@ const ITEMS = [
 
 export default function ResearchTabs() {
   const pathname = usePathname();
+  const searchParams = useSearchParams();
 
   return (
     <div className="flex items-center gap-1.5 overflow-x-auto scrollbar-none">
@@ -36,10 +37,17 @@ export default function ResearchTabs() {
       </span>
       {ITEMS.map((item) => {
         const active = pathname === item.href || pathname.startsWith(`${item.href}/`);
+        let targetHref = item.href as string;
+        if (item.href === "/explorer" && pathname.startsWith("/explorer")) {
+          const currentSource = searchParams.get("source");
+          if (currentSource) {
+            targetHref = `/explorer?source=${currentSource}`;
+          }
+        }
         return (
           <Link
             key={item.href}
-            href={item.href}
+            href={targetHref}
             title={item.description}
             className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[10px] sm:text-[11px] font-bold whitespace-nowrap transition-all ${
               active

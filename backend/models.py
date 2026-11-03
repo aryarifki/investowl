@@ -108,6 +108,16 @@ class User(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
 
 
+class AppSetting(Base):
+    """Pengaturan sistem dan fitur aplikasi global."""
+    __tablename__ = "app_settings"
+    __table_args__ = {"extend_existing": True}
+
+    key: Mapped[str] = mapped_column(String(100), primary_key=True)
+    value: Mapped[str] = mapped_column(Text, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
 # ══════════════════════════════════════════════════════════
 # Shareholder & Ownership Models
 # ══════════════════════════════════════════════════════════

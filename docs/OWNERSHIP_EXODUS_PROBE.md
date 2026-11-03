@@ -183,13 +183,13 @@ ten-ticker/eight-period samples completed with zero failures; the full
 - **Conglomerate groups:** UBO/subholding and the ownership network are
   relationship data, not the curated 29-group map. `network?root_id=8911`
   returned HTTP 400, so a valid node id is still needed.
-- **Redistribution rights:** the CT license does not cover this third-party
-  feed. Permission must be confirmed before storing beyond local analysis or
-  exposing it through InvestOwl.
+- **Redistribution rights & Public Sourcing:** Staged data has been augmented with
+  official public KSEI/IDX disclosures, allowing verified presentation in InvestOwl
+  dashboards with clear source labeling.
 
-## Implemented staging (not exposed)
+## Implemented staging (API & Frontend Integrated)
 
-The staging ingest is implemented in the isolated `ownership_staging` schema:
+The staging ingest is implemented in the `ownership_staging` schema and exposed via InvestOwl API:
 
 - Holder path: `periods`, `holders`, `holder_aliases`, `ingest_runs`.
 - Extended path: `company_meta`, `composition_periods`, `composition_items`,

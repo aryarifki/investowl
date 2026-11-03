@@ -154,6 +154,45 @@ export default function BrokerFlowTab({ ticker, analysisDate, windowDays }: { ti
       
       {/* ====== CHART CONTROLS & BROKER SELECTION ====== */}
       <div className="space-y-4">
+        {/* Quick Presets for Creative Trader Parity */}
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              const retailPreset = ["YP", "PD", "XC", "XL", "KK"].filter((c) => (data?.all_codes || []).includes(c));
+              setSelectedCodes(retailPreset.length > 0 ? retailPreset : ["YP", "PD", "XC"]);
+            }}
+            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-bold bg-amber-500/10 text-amber-500 border border-amber-500/30 hover:bg-amber-500/20 transition-all cursor-pointer shadow-2xs"
+            title="Tampilkan deret akumulasi/distribusi broker ritel populer"
+          >
+            <Icon icon="ph:users-three-bold" width="14" />
+            <span>Preset Retail (YP, PD, XC, XL, KK)</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              const smartPreset = ["AK", "BK", "KZ", "CS", "RX", "ZP"].filter((c) => (data?.all_codes || []).includes(c));
+              setSelectedCodes(smartPreset.length > 0 ? smartPreset : ["AK", "BK"]);
+            }}
+            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-bold bg-emerald-500/10 text-emerald-500 border border-emerald-500/30 hover:bg-emerald-500/20 transition-all cursor-pointer shadow-2xs"
+            title="Tampilkan deret akumulasi/distribusi broker institusi asing tier 1"
+          >
+            <Icon icon="ph:crown-bold" width="14" />
+            <span>Preset Smart Foreign (AK, BK, KZ, CS)</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              const top3 = data?.default_codes?.slice(0, 3) || [];
+              setSelectedCodes(top3);
+            }}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold bg-[var(--md-sys-color-surface-container-high)] text-[var(--md-sys-color-on-surface-variant)] border border-[var(--md-sys-color-outline-variant)] hover:text-[var(--md-sys-color-on-surface)] transition-all cursor-pointer shadow-2xs"
+          >
+            <Icon icon="ph:arrows-clockwise-bold" width="14" />
+            <span>Reset Top 3</span>
+          </button>
+        </div>
+
         <div className="flex flex-wrap items-center gap-3">
             <select 
               className="bg-[var(--md-sys-color-surface-container-high)] border border-[var(--md-sys-color-outline-variant)] rounded-full px-4 py-2.5 text-sm font-bold text-[var(--md-sys-color-on-surface)] outline-none focus:border-[var(--md-sys-color-primary)] shadow-sm cursor-pointer"

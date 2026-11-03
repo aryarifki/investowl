@@ -69,7 +69,7 @@ def master_tickers():
 # ══════════════════════════════════════════════════════════
 
 @router.get("/stocks/{ticker}/metrics")
-def metrics(ticker: str, date: str | None = None, window: int = 30):
+def metrics(ticker: str, date: str | None = None, window: int = 20):
     ticker = ticker.upper()
     price_df = storage.read_prices([ticker])
     flow_df = storage.read_broker_flow([ticker])
@@ -184,7 +184,7 @@ def metrics(ticker: str, date: str | None = None, window: int = 30):
 # ══════════════════════════════════════════════════════════
 
 @router.get("/stocks/{ticker}/smart-flow")
-def smart_flow(ticker: str, window: int = 30):
+def smart_flow(ticker: str, window: int = 20):
     ticker = ticker.upper()
     act = storage.read_broker_activity([ticker])
     if act.empty:
@@ -204,7 +204,7 @@ def smart_flow(ticker: str, window: int = 30):
 
 
 @router.get("/stocks/{ticker}/broker-compare")
-def broker_compare(ticker: str, window: int = 30, mode: str = "cumulative"):
+def broker_compare(ticker: str, window: int = 20, mode: str = "cumulative"):
     ticker = ticker.upper()
     act = storage.read_broker_activity([ticker])
     if act.empty:
@@ -274,7 +274,7 @@ def screener(universe_mode: str = "watchlist", horizon: int = 10):
 
 
 @router.get("/stocks/{ticker}/raw")
-def raw_tables(ticker: str, window: int = 30):
+def raw_tables(ticker: str, window: int = 20):
     ticker = ticker.upper()
     flow = storage.read_broker_flow([ticker])
     act = storage.read_broker_activity([ticker])
@@ -295,7 +295,7 @@ def raw_tables(ticker: str, window: int = 30):
 
 
 @router.get("/stocks/{ticker}/broker-profiles")
-def broker_profiles(ticker: str, lookback_days: int = 30):
+def broker_profiles(ticker: str, lookback_days: int = 20):
     df = analysis.broker_profile_flow_table(ticker.upper(), lookback_days=lookback_days)
     return {"data": _clean(df.to_dict("records")) if df is not None and not df.empty else []}
 
@@ -854,14 +854,113 @@ def ticker_detail(
                 "cumulative_net": float(row["cumulative_net"]),
             })
 
+    # Calculate Bandar VWAP (Cumulative Volume-Weighted Average Price of Top Accumulating Brokers)
+    top_buyers_list = []
+    if not activity_window.empty:
+        broker_totals = activity_window.groupby("broker_code")["net_value"].sum()
+        top_buyers_list = broker_totals[broker_totals > 0].nlargest(5).index.tolist()
+
     price_chart_rows = []
+    bandar_vwap_latest = None
     if not price_window.empty:
-        for _, row in price_window.iterrows():
+        sorted_px = price_window.sort_values("date")
+        for _, row in sorted_px.iterrows():
+            d = row["date"]
+            vwap_val = None
+            if top_buyers_list and not activity_window.empty:
+                act_up_to_d = activity_window[
+                    (activity_window["date"] <= d) & (activity_window["broker_code"].isin(top_buyers_list))
+                ]
+                total_val = float(act_up_to_d["buy_value"].sum())
+                total_lot = float(act_up_to_d["buy_lot"].sum())
+                if total_lot > 0:
+                    vwap_val = round(total_val / (total_lot * 100.0), 2)
+
             price_chart_rows.append({
                 "date": str(row["date"]),
                 "close": float(row["close"]) if pd.notna(row["close"]) else None,
                 "volume": float(row["volume"]) if "volume" in row and pd.notna(row["volume"]) else None,
+                "bandar_vwap": vwap_val,
             })
+            if vwap_val is not None:
+                bandar_vwap_latest = vwap_val
+
+    bandar_pnl_pct = None
+    if bandar_vwap_latest and close_value and bandar_vwap_latest > 0:
+        bandar_pnl_pct = round(((close_value - bandar_vwap_latest) / bandar_vwap_latest) * 100.0, 2)
+
+    # Calculate Retail Flow & Divergence Radar (YP, PD, XC, KK, NI, XL, SQ)
+    RETAIL_CODES = {"YP", "PD", "XC", "KK", "NI", "XL", "SQ", "XA", "AZ"}
+    retail_daily_rows = []
+    retail_cum_net = 0.0
+    smart_cum_net = 0.0
+    top_retail_brokers = []
+
+    if not activity_window.empty:
+        retail_act = activity_window[activity_window["broker_code"].isin(RETAIL_CODES)].copy()
+        if not retail_act.empty:
+            daily_retail = retail_act.groupby("date")["net_value"].sum().reset_index().rename(columns={"net_value": "retail_net"})
+            
+            # Merge with daily_smart
+            if not daily_smart.empty:
+                merged_flow = pd.merge(daily_retail, daily_smart, on="date", how="outer").fillna(0.0).sort_values("date")
+            else:
+                merged_flow = daily_retail.sort_values("date")
+                merged_flow["smart_net"] = 0.0
+
+            merged_flow["retail_cum"] = merged_flow["retail_net"].cumsum()
+            merged_flow["smart_cum"] = merged_flow["smart_net"].cumsum()
+
+            for _, r in merged_flow.iterrows():
+                retail_daily_rows.append({
+                    "date": str(r["date"]),
+                    "retail_net": float(r["retail_net"]),
+                    "smart_net": float(r["smart_net"]),
+                    "retail_cum": float(r["retail_cum"]),
+                    "smart_cum": float(r["smart_cum"]),
+                })
+            retail_cum_net = float(merged_flow["retail_cum"].iloc[-1]) if not merged_flow.empty else 0.0
+            smart_cum_net = float(merged_flow["smart_cum"].iloc[-1]) if not merged_flow.empty else 0.0
+
+            ret_broker_totals = retail_act.groupby("broker_code").agg({"net_value": "sum", "buy_value": "sum", "sell_value": "sum"}).reset_index()
+            for _, rb in ret_broker_totals.sort_values(by="buy_value", ascending=False).iterrows():
+                top_retail_brokers.append({
+                    "broker": str(rb["broker_code"]),
+                    "net": float(rb["net_value"]),
+                    "buy": float(rb["buy_value"]),
+                    "sell": float(rb["sell_value"]),
+                })
+
+    if smart_cum_net > 0 and retail_cum_net < 0:
+        sentiment = "Akumulasi Murni (Ritel Jual ke Smart Money)"
+        sentiment_desc = "Smart money agresif menyerap saham saat investor ritel melepas posisi (Cut Loss / Panic Sell)."
+        sentiment_tone = "positive"
+    elif smart_cum_net < 0 and retail_cum_net > 0:
+        sentiment = "Distribusi Trap (Ritel Menampung Distribusi)"
+        sentiment_desc = "Investor ritel memborong saham saat smart money melepas posisi (Potensi jebakan distribusi)."
+        sentiment_tone = "negative"
+    elif smart_cum_net > 0 and retail_cum_net > 0:
+        sentiment = "Inflow Bersama (Smart Money & Ritel Beli)"
+        sentiment_desc = "Smart money dan ritel berada di posisi beli bersamaan (Momentum Mark-up aktif)."
+        sentiment_tone = "primary"
+    elif smart_cum_net < 0 and retail_cum_net < 0:
+        sentiment = "Outflow Bersama (Smart Money & Ritel Keluar)"
+        sentiment_desc = "Seluruh partisipan melepas posisi (Fase Markdown / Likuidasi)."
+        sentiment_tone = "warning"
+    else:
+        sentiment = "Konsolidasi / Netral"
+        sentiment_desc = "Arus modal ritel dan institusi seimbang tanpa arah akumulasi dominan."
+        sentiment_tone = "neutral"
+
+    retail_summary = {
+        "retail_cum_net": retail_cum_net,
+        "smart_cum_net": smart_cum_net,
+        "sentiment": sentiment,
+        "sentiment_desc": sentiment_desc,
+        "sentiment_tone": sentiment_tone,
+        "top_retail_brokers": top_retail_brokers[:5],
+        "retail_daily": retail_daily_rows,
+    }
 
     signal_overlay = []
     if not broker_window.empty:
@@ -916,10 +1015,93 @@ def ticker_detail(
         "price_chart": price_chart_rows,
         "signal_overlay": signal_overlay,
         "activity_date": str(activity_date.date()) if activity_date else None,
+        "bandar_vwap": bandar_vwap_latest,
+        "bandar_pnl_pct": bandar_pnl_pct,
+        "top_accumulating_brokers": top_buyers_list,
+        "retail_summary": retail_summary,
     })
 
     detail_cache.set(cache_key, result)
     return result
+
+
+@router.get("/stocks/{ticker}/retail-flow", summary="Analitik Retail Net Flow vs Smart Money (YP, PD, XC, KK, NI, XL, SQ)")
+def stock_retail_flow(ticker: str, window_days: int = 30):
+    """Menyajikan rincian aliran dana investor ritel vs institusi dan deteksi divergensi akumulasi/distribusi."""
+    ticker = ticker.upper().strip()
+    act = storage.read_broker_activity([ticker]).copy()
+    if act.empty:
+        raise HTTPException(404, f"Tidak ada data aktivitas broker untuk ticker {ticker}")
+    
+    max_d = act["date"].max()
+    win_start = max_d - pd.Timedelta(days=window_days)
+    sub = act[(act["date"] >= win_start) & (act["date"] <= max_d)].copy()
+
+    RETAIL_CODES = {"YP", "PD", "XC", "KK", "NI", "XL", "SQ", "XA", "AZ"}
+    daily_smart = _smart_daily_from_activity(sub)
+    retail_act = sub[sub["broker_code"].isin(RETAIL_CODES)].copy()
+
+    retail_daily = []
+    retail_cum = 0.0
+    smart_cum = 0.0
+    if not retail_act.empty:
+        daily_ret = retail_act.groupby("date")["net_value"].sum().reset_index().rename(columns={"net_value": "retail_net"})
+        if not daily_smart.empty:
+            merged = pd.merge(daily_ret, daily_smart, on="date", how="outer").fillna(0.0).sort_values("date")
+        else:
+            merged = daily_ret.sort_values("date")
+            merged["smart_net"] = 0.0
+        merged["retail_cum"] = merged["retail_net"].cumsum()
+        merged["smart_cum"] = merged["smart_net"].cumsum()
+
+        for _, r in merged.iterrows():
+            retail_daily.append({
+                "date": str(r["date"]),
+                "retail_net": float(r["retail_net"]),
+                "smart_net": float(r["smart_net"]),
+                "retail_cum": float(r["retail_cum"]),
+                "smart_cum": float(r["smart_cum"]),
+            })
+        retail_cum = float(merged["retail_cum"].iloc[-1]) if not merged.empty else 0.0
+        smart_cum = float(merged["smart_cum"].iloc[-1]) if not merged.empty else 0.0
+
+    ret_brokers = []
+    if not retail_act.empty:
+        b_sum = retail_act.groupby("broker_code").agg({"net_value": "sum", "buy_value": "sum", "sell_value": "sum"}).reset_index()
+        for _, rb in b_sum.sort_values(by="buy_value", ascending=False).iterrows():
+            ret_brokers.append({
+                "broker": str(rb["broker_code"]),
+                "net": float(rb["net_value"]),
+                "buy": float(rb["buy_value"]),
+                "sell": float(rb["sell_value"]),
+            })
+
+    if smart_cum > 0 and retail_cum < 0:
+        sent = "Akumulasi Murni (Ritel Cut Loss / Panik)"
+        tone = "positive"
+    elif smart_cum < 0 and retail_cum > 0:
+        sent = "Distribusi Trap (Ritel Borong Saham)"
+        tone = "negative"
+    elif smart_cum > 0 and retail_cum > 0:
+        sent = "Inflow Bersama (Smart Money & Ritel Beli)"
+        tone = "primary"
+    elif smart_cum < 0 and retail_cum < 0:
+        sent = "Outflow Bersama (Likuidasi Pasar)"
+        tone = "warning"
+    else:
+        sent = "Konsolidasi Netral"
+        tone = "neutral"
+
+    return {
+        "ticker": ticker,
+        "window_days": window_days,
+        "retail_cumulative_net": retail_cum,
+        "smart_cumulative_net": smart_cum,
+        "sentiment": sent,
+        "sentiment_tone": tone,
+        "retail_brokers": ret_brokers[:8],
+        "daily_series": retail_daily,
+    }
 
 # ============================================================
 # Supporting endpoints for sidebar controls
@@ -1310,7 +1492,7 @@ def causality_insight(ticker: str, analysis_date: str = None, window_days: int =
 def validation_insight(
     ticker: str,
     analysis_date: str = None,
-    window_days: int = 60,
+    window_days: int = 20,
     horizon: int = 10,
     min_events: int = 5,
     min_net_buy: float = 0.0, universe_mode: str = "watchlist"
@@ -1404,7 +1586,7 @@ def validation_insight(
 def validation_insight_v2(
     ticker: str,
     analysis_date: str = None,
-    window_days: int = 60,
+    window_days: int = 20,
     horizon: int = 10,
     min_events: int = 5,
     min_net_buy: float = 0.0, universe_mode: str = "watchlist"

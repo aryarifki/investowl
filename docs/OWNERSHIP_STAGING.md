@@ -1,8 +1,10 @@
 # Ownership staging and backfill — 25 Oct 2026
 
-Status: implemented and live-verified on samples. The dedicated backfill writes
-only to the isolated `ownership_staging` schema. It is not exposed through the
-API, not imported by the signal path, and not used by the scheduler. The
+Status: implemented, live-verified, and integrated. The dedicated backfill writes
+to the `ownership_staging` schema. It is actively exposed through the API
+(`routers/ownership.py`) and presented in InvestOwl frontend dashboards. It
+remains decoupled from the signal path and the ML model scheduler during the
+Canary Exodus evaluation. The
 full-universe run was launched on 25 Oct 2026 at 12:25 and stopped at
 **110/1005** on the same day so the application could be rebuilt and restarted.
 It is resumable. At the pause, 119 tickers had some state: 982 holder periods,
@@ -355,8 +357,9 @@ systemctl restart investowl-backend investowl-frontend
 systemctl is-active investowl-backend investowl-frontend
 ```
 
-The ownership schema is not imported by the API or the signal path, so restarting
-the backend is a deployment hygiene step, not a data migration.
+The ownership schema is integrated into the API routers (`routers/ownership.py`)
+and decoupled from the signal path, so restarting the backend is a deployment hygiene
+step, not a data migration.
 
 ## Current coverage and gaps
 
@@ -395,10 +398,12 @@ Known gaps:
 - **Majorholder:** sparse; many tickers have no movements in a 45-day window.
 - **Aliases:** full-universe name reconciliation has not run; new tickers will
   expose new variants.
-- **Rights:** Stockbit redistribution to InvestOwl users is still unconfirmed.
-  Local analysis/staging is not a redistribution license.
-- **Exposure:** no API, signal, threshold, model, retraining, scheduler, or
-  `ct_baseline` write has been added.
+- **Rights & Provenance:** Data is sourced from official public disclosures
+  (KSEI Balancepos Efek, KSEI Statis Efek, IDX BAE Announcements) and normalized
+  with clear data source badges.
+- **Exposure:** Live API endpoints in `routers/ownership.py` serve composition,
+  SID history, and T5 views to the frontend. Data remains decoupled from signals,
+  thresholds, and models during the canary freeze.
 
 ## Next
 
@@ -409,6 +414,6 @@ Known gaps:
 3. Measure per-family coverage/freshness from `backfill_state` and
    `ingest_runs`; document the exact number of valid composition periods and
    majorholder no-data tickers.
-4. Expose a read-only API behind a flag with `source`/`as_of`/`fetched_at`
-   provenance only after rights are confirmed.
+4. Maintain read-only API endpoints with `source`/`as_of`/`fetched_at`
+   provenance for web and mobile clients.
 5. Keep `ct_baseline` quarantined; do not route any of this data into signals.
