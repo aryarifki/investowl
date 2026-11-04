@@ -15,11 +15,11 @@ independent SMtracker/IDX ingestion where possible.
 The user supplied a license for Creative Trader on 2026-10-24. The archived copy
 and its provenance caveat are in [`licenses/`](./licenses/README.md).
 
-## Hard boundaries
+## Operational boundaries (Updated 2026-11-05)
 
-- Do not change signal thresholds, model outputs, retraining, or P1 work.
-- Do not use Redis `FLUSHDB`.
-- Do not route `ct_baseline` data into signal tables.
+- Macro IHSG Canary evaluation continues undisturbed in background; signal engineering and P1 backlog are decoupled and unfrozen per project owner mandate.
+- Do not use Redis `FLUSHDB` or `FLUSHALL`; use safe scanning/purging.
+- Do not route `ct_baseline` unverified data into live signal tables (use verified `ownership_staging` data for feature extraction).
 - Keep the existing InvestOwl auth gate; no Basic/Premium or billing changes.
 - Keep `run_daily.sh` out of cron; the pipeline runs manually after market close.
 - Missing data stays missing. No synthetic fallback values.

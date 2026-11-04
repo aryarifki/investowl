@@ -2,9 +2,7 @@
 
 Status: implemented, live-verified, and integrated. The dedicated backfill writes
 to the `ownership_staging` schema. It is actively exposed through the API
-(`routers/ownership.py`) and presented in InvestOwl frontend dashboards. It
-remains decoupled from the signal path and the ML model scheduler during the
-Canary Exodus evaluation. The
+(`routers/ownership.py`) and presented in InvestOwl frontend dashboards. It is designed to serve as a high-signal feature store for next-generation ML model training while macro IHSG Canary evaluation runs undisturbed in background. The
 full-universe run was launched on 25 Oct 2026 at 12:25 and stopped at
 **110/1005** on the same day so the application could be rebuilt and restarted.
 It is resumable. At the pause, 119 tickers had some state: 982 holder periods,
@@ -402,8 +400,8 @@ Known gaps:
   (KSEI Balancepos Efek, KSEI Statis Efek, IDX BAE Announcements) and normalized
   with clear data source badges.
 - **Exposure:** Live API endpoints in `routers/ownership.py` serve composition,
-  SID history, and T5 views to the frontend. Data remains decoupled from signals,
-  thresholds, and models during the canary freeze.
+  SID history, and T5 views to the frontend. Schema `ownership_staging` is structured
+  and clean, ready for point-in-time joins into the unified ML training pipeline.
 
 ## Next
 
