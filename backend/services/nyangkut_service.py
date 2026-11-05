@@ -789,23 +789,10 @@ def get_or_calculate_nyangkut_data(ticker: str, db: Session) -> dict[str, Any]:
             ticker_upper, None, current_price, total_sid, retail_pct, foreign_named_pct, foreign_hidden_pct, db
         )
 
-    _persist_metrics(
-        ticker=ticker_upper,
-        period_date=ksei_snapshot_date,
-        current_price=current_price,
-        avg_accumulation_price=avg_accum,
-        underwater_pct=underwater_pct,
-        estimated_nyangkut_pct=estimated_nyangkut_pct,
-        total_sid=total_sid,
-        sid_change_mom=sid_change_mom,
-        sid_change_pct=sid_change_pct,
-        rar_score=rar_score,
-        pbi_score=pbi_score,
-        is_hero_badge=is_hero_badge,
-        ownership=ownership,
-        volume_nodes=volume_nodes,
-        db=db,
-    )
+    # Catatan Arsitektur (Audit 2026-11-05):
+    # API InvestOwl berstatus READ-ONLY. Penulisan ke `monthly_ownership_metrics` dari request GET
+    # dinonaktifkan untuk mencegah pencemaran data sintetis ke modul Avenium dan ML pipeline.
+    # Seluruh data kepemilikan kanonikal dikelola terpusat oleh SMtracker / ownership_staging.
 
     return {
         "ticker": ticker_upper,
