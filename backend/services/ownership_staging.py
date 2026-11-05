@@ -698,25 +698,51 @@ CREATE INDEX IF NOT EXISTS idx_ksei_statis_ticker ON {SCHEMA}.ksei_statis_items 
 -- 15. View: Normalized KSEI Composition (Local, Foreign, Retail, Institution)
 DROP VIEW IF EXISTS {SCHEMA}.v_composition_ksei_normalized;
 CREATE OR REPLACE VIEW {SCHEMA}.v_composition_ksei_normalized AS
-WITH ind_named AS (
+WITH for_named AS (
     SELECT 
-        ticker,
-        report_date,
-        SUM(pct) AS named_ind_gt1_pct
-    FROM {SCHEMA}.holders
-    WHERE nationality = 'INDONESIAN' 
-       OR classification IN ('Individual', 'Perorangan')
-    GROUP BY ticker, report_date
+        h.ticker,
+        h.report_date,
+        SUM(h.pct) AS raw_for_total_pct,
+        ROUND((SUM(h.scripless) * 100.0 / NULLIF(k.total_scriptless, 0)), 4) AS named_for_gt1_pct
+    FROM {SCHEMA}.holders h
+    JOIN {SCHEMA}.ksei_balancepos_items k 
+      ON k.ticker = h.ticker AND k.period_date = h.report_date
+    WHERE 
+        UPPER(TRIM(COALESCE(h.location, ''))) = 'A'
+        OR (
+            NULLIF(TRIM(h.location), '') IS NULL AND (
+                (NULLIF(TRIM(h.nationality), '') IS NOT NULL AND UPPER(TRIM(h.nationality)) NOT IN ('INDONESIAN', 'INDONESIA', 'LOCAL'))
+                OR (NULLIF(TRIM(h.domicile), '') IS NOT NULL AND UPPER(TRIM(h.domicile)) NOT IN ('INDONESIA', 'INDONESIAN', 'LOCAL'))
+                OR h.classification ILIKE '%FOREIGN%'
+            )
+        )
+    GROUP BY h.ticker, h.report_date, k.total_scriptless
 ),
-for_named AS (
+ind_named AS (
     SELECT 
-        ticker,
-        report_date,
-        SUM(pct) AS named_for_gt1_pct
-    FROM {SCHEMA}.holders
-    WHERE nationality NOT IN ('INDONESIAN', 'LOCAL', 'INDONESIA')
-       OR classification ILIKE '%FOREIGN%'
-    GROUP BY ticker, report_date
+        h.ticker,
+        h.report_date,
+        SUM(h.pct) AS raw_ind_total_pct,
+        ROUND((SUM(h.scripless) * 100.0 / NULLIF(k.total_scriptless, 0)), 4) AS named_ind_gt1_pct
+    FROM {SCHEMA}.holders h
+    JOIN {SCHEMA}.ksei_balancepos_items k 
+      ON k.ticker = h.ticker AND k.period_date = h.report_date
+    WHERE 
+        NOT (
+            UPPER(TRIM(COALESCE(h.location, ''))) = 'A'
+            OR (
+                NULLIF(TRIM(h.location), '') IS NULL AND (
+                    (NULLIF(TRIM(h.nationality), '') IS NOT NULL AND UPPER(TRIM(h.nationality)) NOT IN ('INDONESIAN', 'INDONESIA', 'LOCAL'))
+                    OR (NULLIF(TRIM(h.domicile), '') IS NOT NULL AND UPPER(TRIM(h.domicile)) NOT IN ('INDONESIA', 'INDONESIAN', 'LOCAL'))
+                    OR h.classification ILIKE '%FOREIGN%'
+                )
+            )
+        )
+        AND (
+            h.classification IN ('Individual', 'Perorangan')
+            OR h.investor_type = 'ID'
+        )
+    GROUP BY h.ticker, h.report_date, k.total_scriptless
 )
 SELECT
     k.period_date,
@@ -725,11 +751,27 @@ SELECT
     k.total_scriptless,
     k.pct_scriptless,
     k.pct_asing,
-    COALESCE(fn.named_for_gt1_pct, 0.0) AS pct_asing_gt1,
-    ROUND(GREATEST(0.0, k.pct_asing - COALESCE(fn.named_for_gt1_pct, 0.0))::numeric, 4) AS pct_asing_lt1,
+    CASE 
+        WHEN COALESCE(fn.named_for_gt1_pct, 0.0) <= k.pct_asing + 0.01 
+        THEN COALESCE(fn.named_for_gt1_pct, 0.0)
+        ELSE k.pct_asing 
+    END AS pct_asing_gt1,
+    CASE 
+        WHEN COALESCE(fn.named_for_gt1_pct, 0.0) <= k.pct_asing + 0.01 
+        THEN ROUND(GREATEST(0.0, k.pct_asing - COALESCE(fn.named_for_gt1_pct, 0.0))::numeric, 4)
+        ELSE 0.0 
+    END AS pct_asing_lt1,
     k.pct_ritel AS pct_ritel_ksei_id,
-    COALESCE(i.named_ind_gt1_pct, 0.0) AS pct_individual_gt1,
-    ROUND(GREATEST(0.0, k.pct_ritel - COALESCE(i.named_ind_gt1_pct, 0.0))::numeric, 4) AS pct_ritel_pure,
+    CASE 
+        WHEN COALESCE(i.named_ind_gt1_pct, 0.0) <= k.pct_ritel + 0.01 
+        THEN COALESCE(i.named_ind_gt1_pct, 0.0)
+        ELSE k.pct_ritel 
+    END AS pct_individual_gt1,
+    CASE 
+        WHEN COALESCE(i.named_ind_gt1_pct, 0.0) <= k.pct_ritel + 0.01 
+        THEN ROUND(GREATEST(0.0, k.pct_ritel - COALESCE(i.named_ind_gt1_pct, 0.0))::numeric, 4)
+        ELSE 0.0 
+    END AS pct_ritel_pure,
     ROUND((k.local_cp * 100.0 / NULLIF(k.total_scriptless, 0)), 4) AS pct_local_corporate,
     ROUND((k.local_is * 100.0 / NULLIF(k.total_scriptless, 0)), 4) AS pct_local_insurance,
     ROUND((k.local_pf * 100.0 / NULLIF(k.total_scriptless, 0)), 4) AS pct_local_pension,
@@ -747,7 +789,13 @@ SELECT
     ROUND((k.foreign_sc * 100.0 / NULLIF(k.total_scriptless, 0)), 4) AS pct_foreign_securities,
     ROUND((k.foreign_fd * 100.0 / NULLIF(k.total_scriptless, 0)), 4) AS pct_foreign_foundation,
     ROUND((k.foreign_ot * 100.0 / NULLIF(k.total_scriptless, 0)), 4) AS pct_foreign_other,
-    ROUND(((k.foreign_total - k.foreign_id) * 100.0 / NULLIF(k.total_scriptless, 0)), 4) AS pct_foreign_institution
+    ROUND(((k.foreign_total - k.foreign_id) * 100.0 / NULLIF(k.total_scriptless, 0)), 4) AS pct_foreign_institution,
+    COALESCE(fn.named_for_gt1_pct, 0.0) AS raw_foreign_gt1_pct,
+    COALESCE(i.named_ind_gt1_pct, 0.0) AS raw_individual_gt1_pct,
+    (
+        COALESCE(fn.named_for_gt1_pct, 0.0) <= k.pct_asing + 0.01 
+        AND COALESCE(i.named_ind_gt1_pct, 0.0) <= k.pct_ritel + 0.01
+    ) AS is_valid
 FROM {SCHEMA}.ksei_balancepos_items k
 LEFT JOIN ind_named i 
   ON i.ticker = k.ticker AND i.report_date = k.period_date
