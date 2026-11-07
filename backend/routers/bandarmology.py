@@ -1,11 +1,12 @@
 import numpy as np
 import pandas as pd
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from typing import Optional
 import math
 from datetime import date
 import threading
 
+from core.auth import require_approved_session
 from idx_bandarmology import analysis, storage, universe, pipeline
 from services.bandarmology_service import (
     clean_data as _clean,
@@ -318,7 +319,10 @@ def broker_distribution(ticker: str, trade_date: str | None = None, top_n: int =
 # ══════════════════════════════════════════════════════════
 
 @router.post("/pipeline/run")
-def run_pipeline(universe_mode: str = "watchlist"):
+def run_pipeline(
+    universe_mode: str = "watchlist",
+    _user: dict = Depends(require_approved_session),
+):
     def _job():
         pipeline.run(universe_mode=universe_mode)
 
@@ -327,7 +331,12 @@ def run_pipeline(universe_mode: str = "watchlist"):
 
 
 @router.post("/pipeline/backfill")
-def backfill(tickers: str = "BBCA", start: str = "2024-01-01", end: str | None = None):
+def backfill(
+    tickers: str = "BBCA",
+    start: str = "2024-01-01",
+    end: str | None = None,
+    _user: dict = Depends(require_approved_session),
+):
     def _job():
         pipeline.backfill_broker_history(
             tickers=tickers.split(","), start=start, end=end
