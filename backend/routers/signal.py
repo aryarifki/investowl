@@ -37,40 +37,56 @@ def _normalize_prob(value: Any) -> Optional[float]:
 
 @router.get("/daily")
 @cached(ttl_seconds=300, prefix="signal")
-def get_daily_signals(limit: int = 100, db: Session = Depends(get_db)):
-    """Mengambil Top AI Signals berdasarkan tanggal scan terbaru dengan metrik kuantitatif v1.4."""
+def get_daily_signals(
+    limit: int = 100,
+    min_score: Optional[float] = Query(default=None, ge=0, le=100, description="Ambang minimum composite_score"),
+    top_only: bool = Query(default=False, description="Hanya tampilkan kandidat layak (composite_score >= 65)"),
+    db: Session = Depends(get_db),
+):
+    """Mengambil hasil scan harian algoritma kuantitatif multi-faktor (Technical, Smart Money, Sector, Wyckoff).
+    
+    P1 #18: Deskripsi dan filter disesuaikan agar skor rendah (misal 16) tidak diklaim
+    sebagai 'Top AI Signals'. Mendukung filter `min_score` dan `top_only`.
+    """
     
     # 1. Cari tanggal scan terakhir yang ada di database
     date_query = text("SELECT MAX(date) FROM analytics_daily_signals")
     latest_date = db.execute(date_query).scalar()
 
     if not latest_date:
-        raise HTTPException(status_code=404, detail="Belum ada sinyal yang digenerate oleh AI.")
+        raise HTTPException(status_code=404, detail="Belum ada sinyal yang digenerate oleh scanner algoritma.")
 
-    # 2. Ambil saham dengan composite_score > 0 (membuang saham gorengan/blocked)
+    score_floor = 65.0 if top_only else (float(min_score) if min_score is not None else 0.0)
+
+    # 2. Ambil saham dengan composite_score >= score_floor
     query = text("""
         SELECT a.ticker, a.date, a.ml_win_prob, a.composite_score, 
                a.technical_score, a.smart_money_score, a.sector_score, 
                a.fundamental_score, a.ml_label, a.features_snapshot, a.gate_notes
         FROM analytics_daily_signals a
         WHERE a.date = :date 
-          AND a.composite_score > 0  -- Buang saham yang terkena blokir Hard Gate / Gorengan
+          AND a.composite_score >= :score_floor
         ORDER BY a.composite_score DESC
         LIMIT :limit
     """)
     
-    rows = db.execute(query, {"date": latest_date, "limit": limit}).fetchall()
+    rows = db.execute(query, {"date": latest_date, "score_floor": score_floor, "limit": limit}).fetchall()
     
     signals = []
     for r in rows:
         features = r.features_snapshot if isinstance(r.features_snapshot, dict) else json.loads(r.features_snapshot or "{}")
         
         prob = _normalize_prob(r.ml_win_prob)
+        label = r.ml_label
+        # P1 #18: Jika model AI tidak menghasilkan probabilitas nyata (NULL/N/A),
+        # cegah label legacy 'WIN'/'HOLD'/'LOSS' palsu agar UI jujur.
+        if prob is None and label in ("WIN", "HOLD", "LOSS"):
+            label = "N/A"
 
         signals.append({
             "ticker": r.ticker,
             "date": str(r.date),
-            "ml_label": r.ml_label,
+            "ml_label": label,
             "ml_win_prob": prob,
             "composite_score": float(r.composite_score) if r.composite_score is not None else 0.0,
             "scores": {

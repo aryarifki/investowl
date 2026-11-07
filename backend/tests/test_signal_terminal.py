@@ -37,6 +37,26 @@ def test_get_daily_signals():
         assert "wyckoff_phase" in first["features"]
 
 
+def test_get_daily_signals_score_filter_and_label():
+    """P1 #18: Verify min_score filter, top_only filter, and honest label representation."""
+    # Test top_only filter (score >= 65)
+    resp = client.get("/api/signal/daily?top_only=true")
+    assert resp.status_code == 200
+    res = resp.json()
+    for item in res.get("data", []):
+        assert item["composite_score"] >= 65.0
+        # If prob is None, label must not masquerade as 'WIN'/'HOLD'/'LOSS'
+        if item["ml_win_prob"] is None:
+            assert item["ml_label"] not in ("WIN", "HOLD", "LOSS")
+
+    # Test min_score filter
+    resp_min = client.get("/api/signal/daily?min_score=50")
+    assert resp_min.status_code == 200
+    res_min = resp_min.json()
+    for item in res_min.get("data", []):
+        assert item["composite_score"] >= 50.0
+
+
 def test_get_active_signals():
     """RED -> GREEN: Test endpoint returning actionable open signals with TP, SL, R:R."""
     resp = client.get("/api/signal/active?limit=10")
