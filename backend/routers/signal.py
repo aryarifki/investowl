@@ -411,6 +411,7 @@ def get_active_signals(limit: int = 50, db: Session = Depends(get_db)):
 
         data.append({
             "id": r.id,
+            "episode_id": getattr(r, "episode_id", None),
             "ticker": r.ticker,
             "company_name": r.company_name or r.ticker,
             "group_name": r.group_name or "-",

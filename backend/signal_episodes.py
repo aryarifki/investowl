@@ -26,15 +26,16 @@ WITH ranked AS (
         s.status,
         s.days_held,
         s.features_snapshot,
+        s.episode_id,
         ROW_NUMBER() OVER (
-            PARTITION BY s.ticker
+            PARTITION BY COALESCE(s.episode_id, s.ticker)
             ORDER BY s.signal_date ASC, s.id ASC
         ) AS episode_first_rank,
         ROW_NUMBER() OVER (
-            PARTITION BY s.ticker
+            PARTITION BY COALESCE(s.episode_id, s.ticker)
             ORDER BY s.signal_date DESC, s.id DESC
         ) AS episode_last_rank,
-        COUNT(*) OVER (PARTITION BY s.ticker) AS confirmation_count
+        COUNT(*) OVER (PARTITION BY COALESCE(s.episode_id, s.ticker)) AS confirmation_count
     FROM signals s
     WHERE s.status = 'OPEN'
 ),
@@ -50,12 +51,13 @@ episodes AS (
         f.days_held,
         f.features_snapshot,
         f.confirmation_count,
+        f.episode_id,
         l.id AS latest_signal_id,
         l.signal_date AS latest_signal_date,
         l.features_snapshot AS latest_features_snapshot
     FROM ranked f
     JOIN ranked l
-      ON l.ticker = f.ticker
+      ON COALESCE(l.episode_id, l.ticker) = COALESCE(f.episode_id, f.ticker)
      AND l.episode_last_rank = 1
     WHERE f.episode_first_rank = 1
 )
@@ -69,6 +71,7 @@ SELECT
     e.status,
     e.days_held,
     e.features_snapshot,
+    e.episode_id,
     e.latest_signal_id,
     e.latest_signal_date,
     e.confirmation_count,
