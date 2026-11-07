@@ -70,11 +70,16 @@ def master_tickers():
 # ══════════════════════════════════════════════════════════
 
 @router.get("/stocks/{ticker}/metrics")
+@cached(ttl_seconds=1800, prefix="bandar_metrics")
 def metrics(ticker: str, date: str | None = None, window: int = 20):
     ticker = ticker.upper()
-    price_df = storage.read_prices([ticker])
-    flow_df = storage.read_broker_flow([ticker])
-    activity_df = storage.read_broker_activity([ticker])
+    from datetime import date as _dt_date, timedelta as _dt_timedelta
+    fetch_start = (pd.Timestamp(date) - pd.Timedelta(days=max(window + 60, 400))).date().isoformat() if date else (_dt_date.today() - _dt_timedelta(days=400)).isoformat()
+    fetch_end = pd.Timestamp(date).date().isoformat() if date else None
+
+    price_df = storage.read_prices([ticker], start_date=fetch_start, end_date=fetch_end)
+    flow_df = storage.read_broker_flow([ticker], start_date=fetch_start, end_date=fetch_end)
+    activity_df = storage.read_broker_activity([ticker], start_date=fetch_start, end_date=fetch_end)
 
     if flow_df.empty:
         raise HTTPException(404, f"No broker data for {ticker}")
@@ -105,7 +110,7 @@ def metrics(ticker: str, date: str | None = None, window: int = 20):
     if not flow_win.empty:
         signal_row = flow_win.sort_values("date").iloc[-1].to_dict()
 
-    causality = analysis.causality_foreign_vs_price(ticker, max_lags=5)
+    causality = analysis.causality_foreign_vs_price(ticker, max_lags=5, prices=price_df, flow=flow_df)
     p = None if causality is None else causality.get("min_p_value")
     if p is None or p != p:
         p_score = 50
@@ -230,11 +235,23 @@ def broker_compare(ticker: str, window: int = 20, mode: str = "cumulative"):
 
 
 @router.get("/stocks/{ticker}/causality")
+@cached(ttl_seconds=1800, prefix="bandar_causality_stock")
 def causality(ticker: str):
     ticker = ticker.upper()
-    f = analysis.causality_foreign_vs_price(ticker, max_lags=5)
-    part = analysis.causality_by_participant(ticker, max_lags=5)
-    broker = analysis.causality_by_broker(ticker, top_n=15, max_lags=5)
+    from datetime import date as _dt_date, timedelta as _dt_timedelta
+    start_date = (_dt_date.today() - _dt_timedelta(days=400)).isoformat()
+    try:
+        prices = storage.read_prices([ticker], start_date=start_date).sort_values("date")
+        flow = storage.read_broker_flow([ticker], start_date=start_date).sort_values("date")
+        activity = storage.read_broker_activity([ticker], start_date=start_date).sort_values("date")
+    except Exception:
+        prices = None
+        flow = None
+        activity = None
+
+    f = analysis.causality_foreign_vs_price(ticker, max_lags=5, prices=prices, flow=flow)
+    part = analysis.causality_by_participant(ticker, max_lags=5, prices=prices, activity=activity)
+    broker = analysis.causality_by_broker(ticker, top_n=15, max_lags=5, prices=prices, activity=activity)
     return _clean({
         "foreign": f,
         "participants": part.to_dict("records") if part is not None and not part.empty else [],
@@ -1442,21 +1459,44 @@ def broker_flow_detail(
 @router.get("/causality/{ticker}")
 @cached(ttl_seconds=1800, prefix="bandar_causality")
 def causality_insight(ticker: str, analysis_date: str = None, window_days: int = None):
-    from idx_bandarmology import analysis
+    from idx_bandarmology import analysis, storage
+    from datetime import date as _dt_date, timedelta as _dt_timedelta
     import pandas as pd
 
+    ticker = ticker.upper().strip()
+    lookback = window_days if window_days and window_days > 20 else 250
+    cal_days = int(lookback * 1.6)
+
+    if analysis_date:
+        end_d = pd.Timestamp(analysis_date).date()
+        start_d = end_d - _dt_timedelta(days=cal_days)
+        start_date = start_d.isoformat()
+        end_date = end_d.isoformat()
+    else:
+        start_date = (_dt_date.today() - _dt_timedelta(days=cal_days)).isoformat()
+        end_date = None
+
     try:
-        foreign_causality = analysis.causality_foreign_vs_price(ticker, max_lags=5)
+        prices = storage.read_prices([ticker], start_date=start_date, end_date=end_date).sort_values("date")
+        flow = storage.read_broker_flow([ticker], start_date=start_date, end_date=end_date).sort_values("date")
+        activity = storage.read_broker_activity([ticker], start_date=start_date, end_date=end_date).sort_values("date")
+    except Exception:
+        prices = None
+        flow = None
+        activity = None
+
+    try:
+        foreign_causality = analysis.causality_foreign_vs_price(ticker, max_lags=5, prices=prices, flow=flow)
     except Exception:
         foreign_causality = None
         
     try:
-        part_causality = analysis.causality_by_participant(ticker, max_lags=5)
+        part_causality = analysis.causality_by_participant(ticker, max_lags=5, prices=prices, activity=activity)
     except Exception:
         part_causality = pd.DataFrame()
         
     try:
-        broker_causality = analysis.causality_by_broker(ticker, top_n=15, max_lags=5)
+        broker_causality = analysis.causality_by_broker(ticker, top_n=15, max_lags=5, prices=prices, activity=activity)
     except Exception:
         broker_causality = pd.DataFrame()
 

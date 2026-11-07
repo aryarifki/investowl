@@ -706,12 +706,13 @@ def plot_event_study(
 def _make_stationary(series: pd.Series) -> pd.Series:
     """Check stationarity using ADF test and apply first difference if non-stationary (p > 0.05)."""
     import warnings
-    warnings.filterwarnings("ignore", category=FutureWarning)
+    warnings.filterwarnings("ignore")
     try:
         from statsmodels.tsa.stattools import adfuller
-        if series.std() == 0 or len(series.dropna()) < 10:
+        clean = series.dropna()
+        if series.std() == 0 or len(clean) < 10:
             return series
-        p_val = adfuller(series.dropna())[1]
+        p_val = adfuller(clean)[1]
         if p_val > 0.05:
             return series.diff()
     except ImportError:
@@ -721,66 +722,111 @@ def _make_stationary(series: pd.Series) -> pd.Series:
     return series
 
 
-def causality_foreign_vs_price(ticker: str, max_lags: int = 5) -> dict[str, object] | None:
+def causality_foreign_vs_price(
+    ticker: str,
+    max_lags: int = 5,
+    lookback_days: int | None = 250,
+    prices: pd.DataFrame | None = None,
+    flow: pd.DataFrame | None = None,
+) -> dict[str, object] | None:
     """Test if foreign net flow Granger-causes price returns."""
     import warnings
-    warnings.filterwarnings("ignore", category=FutureWarning)
+    from datetime import date, timedelta
+    warnings.filterwarnings("ignore")
     try:
         from statsmodels.tsa.stattools import grangercausalitytests
     except ImportError:
         return None
-        
-    prices = storage.read_prices([ticker]).sort_values("date")
-    flow = storage.read_broker_flow([ticker]).sort_values("date")
-    
+
+    start_date = None
+    if lookback_days is not None and lookback_days > 0:
+        start_date = (date.today() - timedelta(days=int(lookback_days * 1.6))).isoformat()
+
+    if prices is None:
+        prices = storage.read_prices([ticker], start_date=start_date).sort_values("date")
+    else:
+        prices = prices.sort_values("date")
+        if lookback_days and len(prices) > lookback_days:
+            prices = prices.tail(lookback_days)
+
+    if flow is None:
+        flow = storage.read_broker_flow([ticker], start_date=start_date).sort_values("date")
+    else:
+        flow = flow.sort_values("date")
+        if lookback_days and len(flow) > lookback_days:
+            flow = flow.tail(lookback_days)
+
     if prices.empty or flow.empty:
         return None
-        
+
     df = pd.merge(prices[["date", "close"]], flow[["date", "foreign_net_broker"]], on="date", how="inner")
     df["return"] = _make_stationary(df["close"].pct_change())
     df["foreign_net_broker"] = _make_stationary(df["foreign_net_broker"])
     df = df.dropna(subset=["return", "foreign_net_broker"])
-    
+
     if len(df) < max_lags * 3 + 2:
         return None
-        
+
     data = df[["return", "foreign_net_broker"]].values
     try:
         results = grangercausalitytests(data, maxlag=max_lags)
         p_values = {lag: results[lag][0]["ssr_ftest"][1] for lag in range(1, max_lags + 1)}
         min_p = min(p_values.values())
         best_lag = [lag for lag, p in p_values.items() if p == min_p][0]
-        
+
         return {
             "ticker": ticker,
             "best_lag": best_lag,
             "min_p_value": min_p,
             "is_significant": bool(min_p < 0.05),
-            "n_obs": len(df)
+            "n_obs": len(df),
         }
     except Exception:
         return None
 
 
-def causality_by_participant(ticker: str, max_lags: int = 5) -> pd.DataFrame:
+def causality_by_participant(
+    ticker: str,
+    max_lags: int = 5,
+    lookback_days: int | None = 250,
+    prices: pd.DataFrame | None = None,
+    activity: pd.DataFrame | None = None,
+) -> pd.DataFrame:
     """Test which participant types (Asing, Lokal, Pemerintah) Granger-cause price returns."""
     import warnings
-    warnings.filterwarnings("ignore", category=FutureWarning)
+    from datetime import date, timedelta
+    warnings.filterwarnings("ignore")
     try:
         from statsmodels.tsa.stattools import grangercausalitytests
     except ImportError:
         return pd.DataFrame()
 
-    prices = storage.read_prices([ticker]).sort_values("date")
-    activity = storage.read_broker_activity([ticker]).sort_values("date")
-    
+    start_date = None
+    if lookback_days is not None and lookback_days > 0:
+        start_date = (date.today() - timedelta(days=int(lookback_days * 1.6))).isoformat()
+
+    if prices is None:
+        prices = storage.read_prices([ticker], start_date=start_date).sort_values("date")
+    else:
+        prices = prices.sort_values("date")
+        if lookback_days and len(prices) > lookback_days:
+            prices = prices.tail(lookback_days)
+
+    if activity is None:
+        activity = storage.read_broker_activity([ticker], start_date=start_date).sort_values("date")
+    else:
+        activity = activity.sort_values("date")
+        if not prices.empty and "date" in activity.columns:
+            min_date = prices["date"].min()
+            activity = activity[pd.to_datetime(activity["date"]) >= pd.to_datetime(min_date)]
+
     if prices.empty or activity.empty:
         return pd.DataFrame()
-        
+
+    prices = prices.copy()
     prices["return"] = prices["close"].pct_change()
-    # Group by date and participant_type
     grouped = activity.groupby(["date", "participant_type"])["net_value"].sum().reset_index()
-    
+
     results_list = []
     for ptype in grouped["participant_type"].dropna().unique():
         sub = grouped[grouped["participant_type"] == ptype]
@@ -790,7 +836,7 @@ def causality_by_participant(ticker: str, max_lags: int = 5) -> pd.DataFrame:
         df = df.dropna()
         if len(df) < max_lags * 3 + 2:
             continue
-            
+
         data = df[["return", "net_value"]].values
         try:
             res = grangercausalitytests(data, maxlag=max_lags)
@@ -801,38 +847,75 @@ def causality_by_participant(ticker: str, max_lags: int = 5) -> pd.DataFrame:
                 "participant_type": ptype,
                 "best_lag": best_lag,
                 "p_value": min_p,
-                "significant": bool(min_p < 0.05)
+                "significant": bool(min_p < 0.05),
             })
         except Exception:
             pass
-            
+
     if not results_list:
         return pd.DataFrame()
     return pd.DataFrame(results_list).sort_values("p_value")
 
 
-def causality_by_broker(ticker: str, top_n: int = 20, max_lags: int = 5) -> pd.DataFrame:
+def causality_by_broker(
+    ticker: str,
+    top_n: int = 20,
+    max_lags: int = 5,
+    lookback_days: int | None = 250,
+    prices: pd.DataFrame | None = None,
+    activity: pd.DataFrame | None = None,
+) -> pd.DataFrame:
     """Test which specific brokers Granger-cause price returns."""
     import warnings
-    warnings.filterwarnings("ignore", category=FutureWarning)
+    from datetime import date, timedelta
+    warnings.filterwarnings("ignore")
     try:
         from statsmodels.tsa.stattools import grangercausalitytests
     except ImportError:
         return pd.DataFrame()
 
-    prices = storage.read_prices([ticker]).sort_values("date")
-    activity = storage.read_broker_activity([ticker]).sort_values("date")
-    
+    start_date = None
+    if lookback_days is not None and lookback_days > 0:
+        start_date = (date.today() - timedelta(days=int(lookback_days * 1.6))).isoformat()
+
+    if prices is None:
+        prices = storage.read_prices([ticker], start_date=start_date).sort_values("date")
+    else:
+        prices = prices.sort_values("date")
+        if lookback_days and len(prices) > lookback_days:
+            prices = prices.tail(lookback_days)
+
+    if activity is None:
+        activity = storage.read_broker_activity([ticker], start_date=start_date).sort_values("date")
+    else:
+        activity = activity.sort_values("date")
+        if not prices.empty and "date" in activity.columns:
+            min_date = prices["date"].min()
+            activity = activity[pd.to_datetime(activity["date"]) >= pd.to_datetime(min_date)]
+
     if prices.empty or activity.empty:
         return pd.DataFrame()
-        
-    prices["return"] = prices["close"].pct_change()
-    
-    # Filter top brokers by absolute net value to save computation
-    top_brokers = activity.assign(abs_net=activity["net_value"].abs()).groupby("broker_code")["abs_net"].sum().sort_values(ascending=False).head(top_n).index
 
-    grouped = activity[activity["broker_code"].isin(top_brokers)].groupby(["date", "broker_code"])["net_value"].sum().reset_index()
-    
+    prices = prices.copy()
+    prices["return"] = prices["close"].pct_change()
+
+    # Filter top brokers by absolute net value to save computation
+    top_brokers = (
+        activity.assign(abs_net=activity["net_value"].abs())
+        .groupby("broker_code")["abs_net"]
+        .sum()
+        .sort_values(ascending=False)
+        .head(top_n)
+        .index
+    )
+
+    grouped = (
+        activity[activity["broker_code"].isin(top_brokers)]
+        .groupby(["date", "broker_code"])["net_value"]
+        .sum()
+        .reset_index()
+    )
+
     results_list = []
     for broker in grouped["broker_code"].unique():
         sub = grouped[grouped["broker_code"] == broker]
@@ -843,7 +926,7 @@ def causality_by_broker(ticker: str, top_n: int = 20, max_lags: int = 5) -> pd.D
         # Ensure we have enough data and variation
         if len(df) < max_lags * 3 + 2 or df["net_value"].std() == 0:
             continue
-            
+
         data = df[["return", "net_value"]].values
         try:
             res = grangercausalitytests(data, maxlag=max_lags)
@@ -854,10 +937,14 @@ def causality_by_broker(ticker: str, top_n: int = 20, max_lags: int = 5) -> pd.D
                 "broker_code": broker,
                 "best_lag": best_lag,
                 "p_value": min_p,
-                "significant": bool(min_p < 0.05)
+                "significant": bool(min_p < 0.05),
             })
         except Exception:
             pass
+
+    if not results_list:
+        return pd.DataFrame()
+    return pd.DataFrame(results_list).sort_values("p_value")
             
     if not results_list:
         return pd.DataFrame()
