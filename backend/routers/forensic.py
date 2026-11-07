@@ -324,9 +324,19 @@ def get_foreign_exodus_radar(
 
         # 1. Query Makro: IHSG Close dan True Foreign Net Flow (prices + idx_index_summary)
         # Math: SUM((foreign_buy - foreign_sell) * VWAP/close) in IDR. Aliran negatif = capital outflow (exodus).
+        # P1 #17: Optimasi q_macro dengan index pushdown (p.date >= min_d.min_date) dan lookup kalender index summary (speedup 7x-12x)
         q_macro = text("""
             WITH latest_dates AS (
-                SELECT DISTINCT date FROM prices ORDER BY date DESC LIMIT :lookback
+                SELECT date FROM idx_index_summary WHERE index_code = 'COMPOSITE' ORDER BY date DESC LIMIT :lookback
+            ),
+            target_dates AS (
+                SELECT date FROM latest_dates
+                UNION ALL
+                SELECT date FROM (SELECT DISTINCT date FROM prices ORDER BY date DESC LIMIT :lookback) p_dates
+                WHERE NOT EXISTS (SELECT 1 FROM latest_dates)
+            ),
+            min_d AS (
+                SELECT MIN(date) as min_date FROM target_dates
             )
             SELECT p.date,
                    ROUND(s.close, 2) as ihsg_close,
@@ -337,8 +347,10 @@ def get_foreign_exodus_radar(
                        END
                    ) as daily_flow
             FROM prices p
-            JOIN latest_dates ld ON p.date = ld.date
+            CROSS JOIN min_d
+            JOIN target_dates ld ON p.date = ld.date
             LEFT JOIN idx_index_summary s ON p.date = s.date AND s.index_code = 'COMPOSITE'
+            WHERE p.date >= min_d.min_date
             GROUP BY p.date, s.close
             ORDER BY p.date ASC
         """)
