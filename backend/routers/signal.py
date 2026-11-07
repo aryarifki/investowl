@@ -450,10 +450,6 @@ def get_active_signals(limit: int = 50, db: Session = Depends(get_db)):
     }
 
 
-_confluence_cache: dict[str, dict] = {}
-_CONFLUENCE_TTL = 180  # 3 minutes
-
-
 @router.get("/confluence-screener")
 @cached(ttl_seconds=1800, prefix="confluence_v2")
 def get_confluence_screener(
@@ -495,7 +491,8 @@ def get_confluence_screener(
         try:
             scan_10d = analysis.broker_alpha_scan(
                 ticker_list, horizon=10, min_events=5, min_net_value=0,
-                group_by=("ticker", "broker_code")
+                group_by=("ticker", "broker_code"),
+                activity=act_df, price_df=px_df
             )
         except Exception:
             scan_10d = pd.DataFrame()
@@ -548,7 +545,7 @@ def get_confluence_screener(
             foreign_5d = float(t_flow.tail(5)["foreign_net_broker"].fillna(0).sum())
 
             try:
-                conv = _conviction_score(raw_sig, foreign_5d, scan_10d, t)
+                conv = _conviction_score(raw_sig, foreign_5d, scan_10d, t, prices=t_px, flow=t_flow)
                 conv_score = float(conv.get("score", 50.0))
             except Exception:
                 conv_score = 50.0

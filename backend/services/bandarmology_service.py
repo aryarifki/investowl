@@ -193,10 +193,10 @@ def broker_win_component(scan_df: pd.DataFrame, ticker: str) -> tuple[float, str
 
 
 def conviction_score(
-    signal: Any, foreign_5d: float, scan_df: pd.DataFrame, ticker: str
+    signal: Any, foreign_5d: float, scan_df: pd.DataFrame, ticker: str, prices: Any = None, flow: Any = None
 ) -> dict:
     try:
-        causality = analysis.causality_foreign_vs_price(ticker, max_lags=5)
+        causality = analysis.causality_foreign_vs_price(ticker, max_lags=5, prices=prices, flow=flow)
     except Exception:
         causality = None
     p_value = None if not causality else float(causality.get("min_p_value", np.nan))

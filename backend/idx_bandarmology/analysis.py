@@ -116,13 +116,14 @@ def broker_profile_flow_table(ticker: str, lookback_days: int = 20) -> pd.DataFr
     return pd.DataFrame(rows)
 
 
-def smart_money_daily_flow(ticker: str, lookback_days: int = 20) -> pd.DataFrame:
+def smart_money_daily_flow(ticker: str, lookback_days: int = 20, activity: pd.DataFrame | None = None) -> pd.DataFrame:
     """Daily smart-money net flow and cumulative net flow."""
-    activity = storage.read_broker_activity([ticker])
+    if activity is None:
+        activity = storage.read_broker_activity([ticker])
     if activity.empty:
         return pd.DataFrame()
     cutoff = activity["date"].max() - pd.Timedelta(days=lookback_days)
-    sub = activity[activity["date"] >= cutoff].copy()
+    sub = activity[(activity["date"] >= cutoff) & (activity["ticker"] == ticker.upper())].copy() if "ticker" in activity.columns else activity[activity["date"] >= cutoff].copy()
     if sub.empty:
         return pd.DataFrame()
     sub["profile"] = sub["broker_code"].map(broker_profile_of)

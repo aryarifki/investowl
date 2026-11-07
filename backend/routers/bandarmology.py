@@ -519,9 +519,9 @@ def _broker_win_component(scan_df, ticker):
     win_rate = float(row.get("win_rate", 0.5))
     return max(0, min(100, win_rate * 100)), str(row.get("broker_code", "-")) + " win rate " + "{:.0%}".format(win_rate)
 
-def _conviction_score(signal, foreign_5d, scan_df, ticker):
+def _conviction_score(signal, foreign_5d, scan_df, ticker, prices=None, flow=None):
     try:
-        causality = analysis.causality_foreign_vs_price(ticker, max_lags=5)
+        causality = analysis.causality_foreign_vs_price(ticker, max_lags=5, prices=prices, flow=flow)
     except Exception:
         causality = None
     p_value = None if not causality else float(causality.get("min_p_value", np.nan))
@@ -1783,26 +1783,42 @@ def smart_screener(
         
     analysis_ts = pd.Timestamp(analysis_date) if analysis_date else pd.Timestamp.today()
     window_start = analysis_ts - pd.Timedelta(days=window_days)
-    
+    target_tickers = tickers[:100]
+
+    # Batch read broker flows, activities, and prices in 3 SQL queries to eliminate N*3 roundtrips
+    cutoff_flow = (analysis_ts - pd.Timedelta(days=window_days + 60)).strftime("%Y-%m-%d")
+    try:
+        all_flows = storage.read_broker_flow(target_tickers, start_date=cutoff_flow)
+        flow_groups = {t: sub for t, sub in all_flows.groupby("ticker")} if not all_flows.empty else {}
+    except Exception:
+        flow_groups = {}
+
+    try:
+        all_act = storage.read_broker_activity(target_tickers, start_date=cutoff_flow)
+        act_groups = {t: sub for t, sub in all_act.groupby("ticker")} if not all_act.empty else {}
+    except Exception:
+        all_act = pd.DataFrame()
+        act_groups = {}
+
+    try:
+        all_prices = storage.read_prices(target_tickers, start_date=cutoff_flow)
+        px_groups = {t: sub for t, sub in all_prices.groupby("ticker")} if not all_prices.empty else {}
+    except Exception:
+        all_prices = pd.DataFrame()
+        px_groups = {}
+
     try:
         scan_10d = analysis.broker_alpha_scan(
-            tickers, horizon=10, min_events=5, min_net_value=0,
-            group_by=("ticker", "broker_code")
+            target_tickers, horizon=10, min_events=5, min_net_value=0,
+            group_by=("ticker", "broker_code"),
+            activity=all_act, price_df=all_prices
         )
     except Exception:
         scan_10d = pd.DataFrame()
         
     results = []
-
-    # Batch read broker flows in 1 SQL query to eliminate N roundtrips
-    cutoff_flow = (analysis_ts - pd.Timedelta(days=window_days + 60)).strftime("%Y-%m-%d")
-    try:
-        all_flows = storage.read_broker_flow(tickers[:100], start_date=cutoff_flow)
-        flow_groups = {t: sub for t, sub in all_flows.groupby("ticker")} if not all_flows.empty else {}
-    except Exception:
-        flow_groups = {}
     
-    for ticker in tickers[:100]:
+    for ticker in target_tickers:
         try:
             df_flow_full = flow_groups.get(ticker, pd.DataFrame())
             if df_flow_full.empty:
@@ -1828,17 +1844,20 @@ def smart_screener(
             
             raw_date = latest_flow.get("date")
             data_date_str = str(pd.Timestamp(raw_date).date()) if pd.notna(raw_date) else str(analysis_ts.date())
+
+            t_act = act_groups.get(ticker, pd.DataFrame())
+            t_px = px_groups.get(ticker, pd.DataFrame())
             
             try:
-                conv_data = _conviction_score(raw_signal, foreign_5d, scan_10d, ticker)
+                conv_data = _conviction_score(raw_signal, foreign_5d, scan_10d, ticker, prices=t_px, flow=df_flow_full)
                 final_score = float(conv_data.get("score", 0.0))
             except Exception:
                 final_score = 50.0
 
-            df_smart = analysis.smart_money_daily_flow(ticker, lookback_days=window_days)
+            df_smart = analysis.smart_money_daily_flow(ticker, lookback_days=window_days, activity=t_act)
             total_net_val = df_smart['smart_net'].sum() if (isinstance(df_smart, pd.DataFrame) and not df_smart.empty and 'smart_net' in df_smart.columns) else 0.0
 
-            top_b, top_s = analysis.top_net_broker_summary(ticker, top_n=150)
+            top_b, top_s = analysis.top_net_broker_summary(ticker, top_n=150, activity=t_act)
             buyer_codes = []
             bandar_avg, market_val, market_lot = 0.0, 0.0, 0.0
             
