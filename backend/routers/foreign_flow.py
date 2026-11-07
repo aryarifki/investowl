@@ -8,19 +8,18 @@ from __future__ import annotations
 
 import json
 import logging
-import threading
 from datetime import date, timedelta
-from typing import Any, Dict, List
+from typing import Dict, List
 
 import numpy as np
 import pandas as pd
 import redis
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from config import settings
-from database import engine, get_db
+from database import get_db
 from services.foreign_analytics import (
     compute_broker_heatmap,
     compute_broker_network,
@@ -218,55 +217,6 @@ def _evaluate_sector_foreign_state(
     if net_1d > 0:
         return "NORMAL", "Aliran Asing Stabil (Net Buy Moderat)"
     return "NORMAL", "Aliran Asing Normal (Netral)"
-
-
-# Guard untuk mencegah saturasi connection pool PostgreSQL dari background tasks
-_save_semaphore = threading.BoundedSemaphore(value=3)
-
-
-def _async_save_foreign_analytics(ticker: str, lookback_days: int, payload: dict[str, Any]) -> None:
-    """Simpan hasil JIT ke PostgreSQL secara asynchronous dengan semaphore guard agar connection pool aman."""
-    acquired = _save_semaphore.acquire(timeout=10)
-    if not acquired:
-        logger.warning(f"[JIT] Async save semaphore timeout for {ticker} ({lookback_days}D). Skipped to avoid pool exhaustion.")
-        return
-
-    try:
-        with engine.begin() as conn:
-            conn.execute(
-                text("""
-                    INSERT INTO analytics_foreign_flow (
-                        ticker, lookback_days, latest_date, features, timeseries, models, 
-                        company_name, group_name, updated_at
-                    ) VALUES (
-                        :ticker, :lookback_days, :latest_date, :features, :timeseries, :models, 
-                        :company_name, :group_name, NOW()
-                    )
-                    ON CONFLICT (ticker, lookback_days) DO UPDATE SET
-                        latest_date = EXCLUDED.latest_date,
-                        features = EXCLUDED.features,
-                        timeseries = EXCLUDED.timeseries,
-                        models = EXCLUDED.models,
-                        company_name = EXCLUDED.company_name,
-                        group_name = EXCLUDED.group_name,
-                        updated_at = NOW()
-                """),
-                {
-                    "ticker": ticker,
-                    "lookback_days": lookback_days,
-                    "latest_date": payload["latest_date"],
-                    "features": json.dumps(payload.get("features", {})),
-                    "timeseries": json.dumps(payload.get("timeseries", {})),
-                    "models": json.dumps(payload.get("models", {})),
-                    "company_name": payload.get("company", {}).get("name"),
-                    "group_name": payload.get("company", {}).get("group"),
-                },
-            )
-            logger.info(f"[JIT] Async saved analytics for {ticker} ({lookback_days}D) to PostgreSQL")
-    except Exception as e:
-        logger.error(f"[JIT] Failed to async save analytics for {ticker}: {e}")
-    finally:
-        _save_semaphore.release()
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -627,14 +577,13 @@ def get_sector_history(
 def get_foreign_flow_analytics(
     ticker: str,
     lookback_days: int = Query(20, ge=20, le=250),
-    background_tasks: BackgroundTasks = BackgroundTasks(),
     db: Session = Depends(get_db),
 ):
     """
     Mengambil data analitik Foreign Flow (HMM, VAR, Broker Heatmap, Louvain Network).
-    Tier 1: Redis In-Memory Cache (< 2 ms)
-    Tier 2: PostgreSQL Pre-computed Table (< 15 ms)
-    Tier 3: JIT Real-time Compute (< 250 ms) + Asynchronous DB Save (BackgroundTasks)
+    Tier 1: Redis In-Memory Cache (< 2 ms) — read-only
+    Tier 2: PostgreSQL Pre-computed Table (< 15 ms) — diisi oleh ETL batch SMtracker
+    Tier 3: JIT Real-time Compute (< 250 ms) — tanpa menulis ke PostgreSQL
     """
     ticker = ticker.upper().strip()
     cache_key = f"ff_deepdive_v3:{ticker}:{lookback_days}"
@@ -796,7 +745,6 @@ def get_foreign_flow_analytics(
         except Exception as e:
             logger.warning(f"[Cache] Redis setex failed for {cache_key}: {e}")
 
-    # 6. Asynchronous write ke PostgreSQL via BackgroundTasks (dengan Semaphore pool guard)
-    background_tasks.add_task(_async_save_foreign_analytics, ticker, lookback_days, payload)
-
+    # GET tetap read-only: tidak ada write ke PostgreSQL dari jalur ini.
+    # Tabel analytics_foreign_flow diisi oleh ETL batch (SMtracker etl_foreign_flow.py).
     return payload
