@@ -1233,15 +1233,20 @@ def get_market_overview(
                 breadth["unchanged"] += 1
         breadth["total"] = len(rows)
 
-    # Market-wide foreign broker flow
-    flow_latest = db.execute(text("SELECT MAX(date) FROM broker_flow")).scalar()
+    # Market-wide foreign net flow (Single source of truth: prices table matching Radar Forensic & Scanner)
+    flow_latest = db.execute(text("SELECT MAX(date) FROM prices")).scalar()
     foreign_flow = {"date": flow_latest.isoformat() if flow_latest else None, "1d": None, "1w": None, "1m": None}
     if flow_latest:
         for key, days in (("1d", 1), ("1w", 7), ("1m", 30)):
             value = db.execute(
                 text("""
-                    SELECT COALESCE(SUM(foreign_net_broker), 0)
-                    FROM broker_flow
+                    SELECT COALESCE(SUM((foreign_buy - foreign_sell) * 
+                        CASE 
+                            WHEN volume > 0 AND value > 0 THEN (value / volume)
+                            ELSE COALESCE(close, 0)
+                        END
+                    ), 0)
+                    FROM prices
                     WHERE date >= :start AND date <= :end
                 """),
                 {

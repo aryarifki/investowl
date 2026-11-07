@@ -289,7 +289,7 @@ export default function IhsgTab() {
           <SectionTitle
             icon="ph:globe-hemisphere-west-duotone"
             title="Foreign flow pasar"
-            subtitle={`Agregat foreign_net_broker · ${fmtDate(data.foreign_flow.date)}`}
+            subtitle={`Arus neto asing bursa (100% BEI) · ${fmtDate(data.foreign_flow.date)}`}
           />
           <div className="mt-4 grid grid-cols-3 gap-2.5">
             <FlowCard label="1 hari" value={data.foreign_flow["1d"]} />
@@ -297,8 +297,8 @@ export default function IhsgTab() {
             <FlowCard label="1 bulan" value={data.foreign_flow["1m"]} />
           </div>
           <p className="mt-3 text-[10px] leading-relaxed text-[var(--md-sys-color-on-surface-variant)]">
-            Angka ini adalah arus neto broker asing, bukan perubahan kepemilikan asing.
-            Nilai positif berarti net buy.
+            Nilai pasar agregat seluruh emiten (foreign_buy − foreign_sell) × VWAP dari BEI.
+            Nilai positif berarti net foreign inflow ke bursa.
           </p>
         </Card>
       </div>

@@ -61,6 +61,10 @@ def test_market_overview_uses_idx_index_summary():
     assert data["history"]
     assert data["breadth"]["total"] > 0
     assert "foreign_flow" in data
+    assert data["foreign_flow"]["date"] is not None
+    assert isinstance(data["foreign_flow"]["1d"], (int, float))
+    assert isinstance(data["foreign_flow"]["1w"], (int, float))
+    assert isinstance(data["foreign_flow"]["1m"], (int, float))
     assert data["ownership_coverage"]["composition_available"] is True
     assert "composition" in data
     assert "donuts" in data["composition"]
