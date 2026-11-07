@@ -18,8 +18,9 @@ router = APIRouter(prefix="/api/signal", tags=["AI Signals"])
 
 @router.post("/refresh")
 def refresh_signal_cache():
-    """Invalidasi seluruh cache sinyal agar sinkron instan dengan hasil scan terbaru."""
+    """Invalidasi seluruh cache sinyal dan confluence agar sinkron instan dengan hasil scan terbaru (P1 #33)."""
     cleared = invalidate_cache("signal:*")
+    cleared += invalidate_cache("confluence_v2:*")
     return {"status": "ok", "cleared_keys": cleared}
 
 def _normalize_prob(value: Any) -> Optional[float]:

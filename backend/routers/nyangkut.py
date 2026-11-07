@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
 from database import get_db
-from core.cache import cached
+from core.cache import cached, invalidate_cache
 from schemas import (
     NyangkutStockDataResponse,
     LeaderboardHeroItem,
@@ -111,4 +111,13 @@ def search_stocks(
         return search_tickers_prediction(q, db, limit=limit)
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Gagal melakukan pencarian ticker: {exc}")
+
+
+@router.post("/api/nyangkut/refresh")
+def refresh_nyangkut_cache():
+    """Invalidasi cache nyangkut tracker, leaderboard, summary, dan ticker search (P1 #33)."""
+    cleared = invalidate_cache("nyangkut*")
+    cleared += invalidate_cache("ticker_search:*")
+    return {"status": "ok", "cleared_keys": cleared}
+
 

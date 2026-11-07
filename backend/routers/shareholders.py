@@ -7,7 +7,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from database import get_db
-from core.cache import cached
+from core.cache import cached, invalidate_cache
 from services import ct_baseline as ct
 
 router = APIRouter(prefix="/api/bandar/shareholders", tags=["Shareholders & Ownership"])
@@ -526,3 +526,11 @@ def get_stock_shareholders(
             "controlling_entities": controlling_entities,
         },
     }
+
+
+@router.post("/refresh")
+def refresh_shareholders_cache():
+    """Invalidasi cache shareholders dan kepemilikan emiten (P1 #33)."""
+    cleared = invalidate_cache("shareholders*")
+    return {"status": "ok", "cleared_keys": cleared}
+
