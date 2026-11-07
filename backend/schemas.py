@@ -213,6 +213,7 @@ class NyangkutStockDataResponse(BaseModel):
     avgAccumulationPrice: float
     underwaterPct: float
     estimatedNyangkutPct: float
+    isEstimated: bool = False
     totalSid: int
     sidChangeMoM: int
     sidChangePct: float

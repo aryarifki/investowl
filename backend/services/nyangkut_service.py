@@ -704,7 +704,9 @@ def get_or_calculate_nyangkut_data(ticker: str, db: Session) -> dict[str, Any]:
         avg_accum = vwap if vwap > 0 else current_price
         underwater_pct = round(((current_price - avg_accum) / avg_accum) * 100, 2) if avg_accum > 0 else 0.0
         volume_nyangkut_pct = sum(n["volumePct"] for n in volume_nodes if n["isNyangkutZone"])
-        estimated_nyangkut_pct = round(max(volume_nyangkut_pct, 40.0 if underwater_pct < 0 else 10.0), 1)
+        floor_pct = 40.0 if underwater_pct < 0 else 10.0
+        is_estimated = volume_nyangkut_pct < floor_pct
+        estimated_nyangkut_pct = round(max(volume_nyangkut_pct, floor_pct), 1)
 
         total_sid = profile["total_sid"]
         sid_change_mom = profile["sid_change_mom"]
@@ -767,7 +769,9 @@ def get_or_calculate_nyangkut_data(ticker: str, db: Session) -> dict[str, Any]:
         avg_accum = vwap
         underwater_pct = round(((current_price - avg_accum) / avg_accum) * 100, 2) if avg_accum > 0 else 0.0
         volume_nyangkut_pct = sum(n["volumePct"] for n in volume_nodes if n["isNyangkutZone"])
-        estimated_nyangkut_pct = round(max(volume_nyangkut_pct, 30.0 if underwater_pct < 0 else 10.0), 1)
+        floor_pct = 30.0 if underwater_pct < 0 else 10.0
+        is_estimated = volume_nyangkut_pct < floor_pct
+        estimated_nyangkut_pct = round(max(volume_nyangkut_pct, floor_pct), 1)
 
         total_sid = int(max(5000, retail_pct * 1200))
         sid_change_mom = int(total_sid * 0.025)
@@ -801,6 +805,9 @@ def get_or_calculate_nyangkut_data(ticker: str, db: Session) -> dict[str, Any]:
         "avgAccumulationPrice": avg_accum,
         "underwaterPct": underwater_pct,
         "estimatedNyangkutPct": estimated_nyangkut_pct,
+        # True bila angka nyangkut memakai floor sintetis (volume node asli di bawah ambang),
+        # bukan murni hasil agregasi volume node.
+        "isEstimated": is_estimated,
         "totalSid": total_sid,
         "sidChangeMoM": sid_change_mom,
         "sidChangePct": sid_change_pct,
@@ -815,107 +822,6 @@ def get_or_calculate_nyangkut_data(ticker: str, db: Session) -> dict[str, Any]:
         "overviewStats": overview_stats,
         "trendCards": trend_cards,
     }
-
-
-def _persist_metrics(
-    ticker: str,
-    period_date: date,
-    current_price: float,
-    avg_accumulation_price: float,
-    underwater_pct: float,
-    estimated_nyangkut_pct: float,
-    total_sid: int,
-    sid_change_mom: int,
-    sid_change_pct: float,
-    rar_score: float,
-    pbi_score: float,
-    is_hero_badge: bool,
-    ownership: list[dict[str, Any]],
-    volume_nodes: list[dict[str, Any]],
-    db: Session,
-) -> None:
-    """Simpan hasil kalkulasi ke tabel PostgreSQL `monthly_ownership_metrics` dan `stock_volume_price_nodes`."""
-    try:
-        own_map = {o["category"]: o["pct"] for o in ownership}
-        retail_p = own_map.get("Retail (Pahlawan Bursa)", own_map.get("Retail", 0.0))
-        foreign_named_p = own_map.get("Foreign Named", 0.0)
-        foreign_hidden_p = own_map.get("Foreign Hidden Player", own_map.get("Foreign Hidden", 0.0))
-        local_non_retail_p = own_map.get("Lokal Non-Ritel", own_map.get("Local Non-Retail", 0.0))
-
-        db.execute(text("""
-            INSERT INTO monthly_ownership_metrics (
-                ticker, period_date, total_sid, sid_change_mom, sid_change_pct,
-                foreign_named_pct, foreign_hidden_pct, retail_pct, local_non_retail_pct,
-                current_price, avg_accumulation_price, underwater_pct, estimated_nyangkut_pct,
-                is_nyangkut_zone, rar_score, pbi_score, is_hero_badge, corp_action_flag, split_adjustment_ratio,
-                updated_at
-            ) VALUES (
-                :ticker, :period_date, :total_sid, :sid_change_mom, :sid_change_pct,
-                :fn_pct, :fh_pct, :rt_pct, :ln_pct,
-                :cur_p, :avg_p, :uw_pct, :ny_pct,
-                :is_ny, :rar, :pbi, :is_hero, 'NONE', 1.0,
-                NOW()
-            )
-            ON CONFLICT (ticker, period_date) DO UPDATE SET
-                total_sid = EXCLUDED.total_sid,
-                sid_change_mom = EXCLUDED.sid_change_mom,
-                sid_change_pct = EXCLUDED.sid_change_pct,
-                foreign_named_pct = EXCLUDED.foreign_named_pct,
-                foreign_hidden_pct = EXCLUDED.foreign_hidden_pct,
-                retail_pct = EXCLUDED.retail_pct,
-                local_non_retail_pct = EXCLUDED.local_non_retail_pct,
-                current_price = EXCLUDED.current_price,
-                avg_accumulation_price = EXCLUDED.avg_accumulation_price,
-                underwater_pct = EXCLUDED.underwater_pct,
-                estimated_nyangkut_pct = EXCLUDED.estimated_nyangkut_pct,
-                is_nyangkut_zone = EXCLUDED.is_nyangkut_zone,
-                rar_score = EXCLUDED.rar_score,
-                pbi_score = EXCLUDED.pbi_score,
-                is_hero_badge = EXCLUDED.is_hero_badge,
-                updated_at = NOW();
-        """), {
-            "ticker": ticker,
-            "period_date": period_date,
-            "total_sid": total_sid,
-            "sid_change_mom": sid_change_mom,
-            "sid_change_pct": sid_change_pct,
-            "fn_pct": foreign_named_p,
-            "fh_pct": foreign_hidden_p,
-            "rt_pct": retail_p,
-            "ln_pct": local_non_retail_p,
-            "cur_p": current_price,
-            "avg_p": avg_accumulation_price,
-            "uw_pct": underwater_pct,
-            "ny_pct": estimated_nyangkut_pct,
-            "is_ny": underwater_pct < 0,
-            "rar": rar_score,
-            "pbi": pbi_score,
-            "is_hero": is_hero_badge,
-        })
-
-        db.execute(text("DELETE FROM stock_volume_price_nodes WHERE ticker = :ticker AND period_date = :period_date"), {
-            "ticker": ticker,
-            "period_date": period_date,
-        })
-        for node in volume_nodes:
-            db.execute(text("""
-                INSERT INTO stock_volume_price_nodes (
-                    ticker, period_date, price_level, volume_traded, volume_pct, is_nyangkut
-                ) VALUES (
-                    :ticker, :period_date, :price_level, 0, :volume_pct, :is_nyangkut
-                )
-            """), {
-                "ticker": ticker,
-                "period_date": period_date,
-                "price_level": node["price"],
-                "volume_pct": node["volumePct"],
-                "is_nyangkut": node["isNyangkutZone"],
-            })
-
-        db.commit()
-    except Exception as exc:
-        db.rollback()
-        print(f"[nyangkut_service] Warning: Gagal persist metrics untuk {ticker}: {exc}")
 
 
 def get_leaderboard(db: Session, limit: int = 15) -> list[dict[str, Any]]:
