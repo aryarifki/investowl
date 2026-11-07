@@ -75,10 +75,11 @@ class TTLCache:
 
     def get(self, key: str) -> Optional[Any]:
         with self._lock:
+            now = time.time()
             # 1. Cek L1 In-Memory Cache (0ms)
             if key in self._cache:
-                ts, val = self._cache[key]
-                if (time.time() - ts) <= self.ttl_seconds:
+                expire_at, val = self._cache[key]
+                if now <= expire_at:
                     self._cache.move_to_end(key)
                     return val
                 else:
@@ -91,29 +92,33 @@ class TTLCache:
                     raw = self._redis.get(rk)
                     if raw is not None:
                         val = json.loads(raw)
-                        # Simpan balik ke L1 untuk request berikutnya
-                        self._cache[key] = (time.time(), val)
+                        ttl_func = getattr(self._redis, "ttl", None)
+                        rem_ttl = ttl_func(rk) if callable(ttl_func) else None
+                        effective_ttl = float(rem_ttl) if rem_ttl is not None and rem_ttl > 0 else self.ttl_seconds
+                        # Simpan balik ke L1 untuk request berikutnya dengan sisa TTL riil
+                        self._cache[key] = (now + effective_ttl, val)
                         return val
                 except Exception:
                     pass
 
             return None
 
-    def set(self, key: str, val: Any) -> None:
+    def set(self, key: str, val: Any, ttl_seconds: Optional[float] = None) -> None:
         with self._lock:
             now = time.time()
+            effective_ttl = float(ttl_seconds if ttl_seconds is not None else self.ttl_seconds)
             if key in self._cache:
                 del self._cache[key]
             elif len(self._cache) >= self.maxsize:
                 self._cache.popitem(last=False)  # Evict oldest (LRU)
-            self._cache[key] = (now, val)
+            self._cache[key] = (now + effective_ttl, val)
 
             # Persist ke L2 Redis
             if self._redis:
                 try:
                     rk = f"{self.redis_prefix}:{key}"
                     payload = json.dumps(val, default=str)
-                    self._redis.set(rk, payload, ex=int(self.ttl_seconds))
+                    self._redis.set(rk, payload, ex=int(effective_ttl))
                 except Exception:
                     pass
 
@@ -194,8 +199,11 @@ class UnifiedCache:
                 raw = self._redis.get(key)
                 if raw is not None:
                     val = json.loads(raw)
-                    # Backfill ke L1 In-Memory untuk mempercepat request berikutnya
-                    self._fallback.set(key, val)
+                    ttl_func = getattr(self._redis, "ttl", None)
+                    rem_ttl = ttl_func(key) if callable(ttl_func) else None
+                    ttl = float(rem_ttl) if rem_ttl is not None and rem_ttl > 0 else 300.0
+                    # Backfill ke L1 In-Memory dengan TTL tersisa yang konsisten (P1 #19, #32)
+                    self._fallback.set(key, val, ttl_seconds=ttl)
                     return val
             except Exception:
                 pass
@@ -203,8 +211,8 @@ class UnifiedCache:
         return None
 
     def set(self, key: str, val: Any, ttl_seconds: int = 300) -> bool:
-        # 1. Simpan di L1 In-Memory
-        self._fallback.set(key, val)
+        # 1. Simpan di L1 In-Memory dengan TTL yang sama persis (P1 #32)
+        self._fallback.set(key, val, ttl_seconds=float(ttl_seconds))
 
         # 2. Simpan di L2 Redis (Single Write, tanpa duplikasi prefix)
         if self.is_redis_available and self._redis:
