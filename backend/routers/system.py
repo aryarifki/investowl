@@ -10,8 +10,9 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Depends
 from pydantic import BaseModel, Field
+from core.auth import require_admin_session, require_approved_session
 
 router = APIRouter(prefix="/api/logs", tags=["System Logs"])
 
@@ -360,7 +361,7 @@ def build_job_command(job_name: str, cfg: dict[str, Any], req: JobRunRequest) ->
 # ── ENDPOINTS ─────────────────────────────────────────────────────────────────
 
 @router.get("/daily")
-def get_daily_logs():
+def get_daily_logs(admin: dict = Depends(require_admin_session)):
     """Endpoint bawaan untuk kompatibilitas penuh: mengambil log terbaru dari sistem SMtracker."""
     return {
         "timestamp": datetime.now().isoformat(),
@@ -372,7 +373,7 @@ def get_daily_logs():
 
 
 @router.get("/jobs/status")
-def get_all_jobs_status():
+def get_all_jobs_status(admin: dict = Depends(require_admin_session)):
     """Mendapatkan status real-time untuk semua job automation (Running, Idle, PID, durasi)."""
     results = {}
     for job_key in JOB_CONFIGS:
@@ -381,7 +382,11 @@ def get_all_jobs_status():
 
 
 @router.post("/jobs/{job_name}/run")
-def trigger_job(job_name: str, req: JobRunRequest = JobRunRequest()):
+def trigger_job(
+    job_name: str, 
+    req: JobRunRequest = JobRunRequest(),
+    admin: dict = Depends(require_admin_session),
+):
     """Menjalankan job automation secara manual dari UI dengan proteksi concurrency dan mode dry-run."""
     if job_name not in JOB_CONFIGS:
         raise HTTPException(status_code=404, detail=f"Job '{job_name}' tidak terdaftar.")
@@ -470,7 +475,7 @@ def trigger_job(job_name: str, req: JobRunRequest = JobRunRequest()):
 
 
 @router.post("/jobs/{job_name}/stop")
-def stop_job(job_name: str):
+def stop_job(job_name: str, admin: dict = Depends(require_admin_session)):
     """Menghentikan proses job yang sedang berjalan secara paksa/aman."""
     status_info = _check_and_update_job_status(job_name)
     pid = status_info.get("pid")
@@ -499,7 +504,10 @@ def stop_job(job_name: str):
 
 
 @router.get("/history")
-def get_log_history(job: str = Query(..., description="Key job (scanner, auditor, backfill, etl_flow, etc.)")):
+def get_log_history(
+    job: str = Query(..., description="Key job (scanner, auditor, backfill, etl_flow, etc.)"),
+    admin: dict = Depends(require_admin_session),
+):
     """Mengambil daftar riwayat file log yang tersedia untuk job tertentu."""
     if not LOG_DIR.exists():
         return {"job": job, "files": []}
@@ -531,7 +539,10 @@ def get_log_history(job: str = Query(..., description="Key job (scanner, auditor
 
 
 @router.get("/view")
-def view_specific_log(filename: str = Query(..., description="Nama file log (misal: scanner_20261005.log)")):
+def view_specific_log(
+    filename: str = Query(..., description="Nama file log (misal: scanner_20261005.log)"),
+    admin: dict = Depends(require_admin_session),
+):
     """Membaca isi file log spesifik dengan sanitasi path traversal."""
     # Proteksi keamanan path traversal
     clean_name = os.path.basename(filename)
@@ -558,6 +569,7 @@ def clear_logs(
     filename: str | None = Query(default=None, description="Nama file log spesifik yang ingin dihapus"),
     job: str | None = Query(default=None, description="Key job untuk menghapus log terkait"),
     clear_all: bool = Query(default=False, description="Hapus seluruh file log di direktori debug"),
+    admin: dict = Depends(require_admin_session),
 ):
     """Menghapus atau membersihkan file log secara aman."""
     if not LOG_DIR.exists():
@@ -619,14 +631,18 @@ def clear_logs(
 
 
 @router.get("/cache/stats")
-def get_cache_stats():
+def get_cache_stats(admin: dict = Depends(require_admin_session)):
     """Melihat status koneksi Redis dan jumlah key ter-cache."""
     from core.cache import cache
     return cache.get_stats()
 
 
 @router.post("/cache/purge")
-def purge_cache(pattern: str = "*", purge_cloudflare: bool = True):
+def purge_cache(
+    pattern: str = "*", 
+    purge_cloudflare: bool = True,
+    user: dict = Depends(require_approved_session),
+):
     """Universal Deep Purge: membersihkan seluruh layer cache (L1 Memory, L2 Redis, & Cloudflare Edge CDN)."""
     from core.cache import cache, invalidate_cache, purge_cloudflare_cache
 
@@ -675,7 +691,7 @@ def purge_cache(pattern: str = "*", purge_cloudflare: bool = True):
 
 
 @router.post("/cache/warmup")
-def warmup_cache():
+def warmup_cache(user: dict = Depends(require_approved_session)):
     """Memicu pre-warming cache latar belakang untuk seluruh emiten watchlist pengguna & global."""
     import threading
     try:
