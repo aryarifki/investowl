@@ -279,8 +279,11 @@ def test_ct_investor_detail_peak_capital_gl_and_cross_stock_t5():
     assert data["name"] == "Bakrie Kalila Investment"
     assert data["lf_label"] == "Local Corporate"
     assert data["summary"]["ticker_count"] == 1
-    assert data["summary"]["gl_rp_m"] == pytest.approx(-686.4815, abs=0.01)
-    assert data["summary"]["gl_pct"] == pytest.approx(-53.7037, abs=0.01)
+    # Karakterisasi snapshot ct_baseline: ohlc_latest 2026-11-04, ENRG close 550.
+    # Nilai lama (-686.4815 / -53.7037) berasal dari close 625 sebelum refresh harga.
+    # Perbarui angka ini bila snapshot CT diimpor ulang.
+    assert data["summary"]["gl_rp_m"] == pytest.approx(-757.4968, abs=0.01)
+    assert data["summary"]["gl_pct"] == pytest.approx(-59.2593, abs=0.01)
     assert data["holdings"][0]["ticker"] == "ENRG"
     assert data["holdings"][0]["status"] == "both"
     assert data["transactions"]
@@ -356,7 +359,7 @@ def test_ct_explorer_default_combination_and_advanced_counts():
     assert nambah.json()["total"] in (48, 66)
     assert any(row["name"] == "Bakrie Kalila Investment" for row in nambah.json()["results"])
 
-    for condition, expected in (("portofolioNaik", (421, 639)), ("portofolioTurun", (2436, 2723))):
+    for condition, expected in (("portofolioNaik", (323,)), ("portofolioTurun", (2832,))):
         portfolio = client.get(
             "/api/v1/ownership/explorer/ct",
             params={
@@ -370,6 +373,8 @@ def test_ct_explorer_default_combination_and_advanced_counts():
             },
         )
         assert portfolio.status_code == 200
+        # Karakterisasi snapshot ct_baseline 2026-11-04 (open-price refresh).
+        # Angka lama (421/639, 2436/2723) berasal dari snapshot sebelum refresh.
         assert portfolio.json()["total"] in expected
 
 
