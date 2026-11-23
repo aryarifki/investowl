@@ -570,6 +570,7 @@ def get_sector_history(
 @router.get("/{ticker}", summary="Deep Dive Analitik Foreign Flow Emiten (Foreign Smart Money Forensic)")
 def get_foreign_flow_analytics(
     ticker: str,
+    response: Response,
     lookback_days: int = Query(20, ge=20, le=250),
     db: Session = Depends(get_db),
 ):
@@ -580,6 +581,7 @@ def get_foreign_flow_analytics(
     3. Counterparty Tug-of-War (Asing vs Institusi Lokal vs Ritel + Heatmap)
     4. KSEI Reality Check (% Asing >1%/<1%, Delta MoM, Transaksi T5)
     """
+    response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
     ticker = ticker.upper().strip()
 
     latest_date = db.execute(
