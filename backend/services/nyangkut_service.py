@@ -491,27 +491,33 @@ MONTH_NAMES_ID = [
 
 
 def get_latest_market_and_ksei_dates(db: Session) -> tuple[date, date, str, str, str]:
-    """Menentukan tanggal harga pasar terkini dan cut-off snapshot KSEI bulanan terbaru (T+10)."""
+    """Menentukan tanggal harga pasar terkini dan cut-off snapshot KSEI bulanan terbaru."""
     latest_price_date = db.execute(text("SELECT MAX(date) FROM prices")).scalar()
     if not latest_price_date:
         latest_price_date = date.today()
+    elif hasattr(latest_price_date, "date"):
+        latest_price_date = latest_price_date.date()
 
-    year = latest_price_date.year
-    month = latest_price_date.month
-    day = latest_price_date.day
-
-    if day >= 10:
-        first_of_this_month = date(year, month, 1)
-        ksei_snapshot_date = first_of_this_month - timedelta(days=1)
+    latest_ksei_db = db.execute(text("SELECT MAX(period_date) FROM monthly_ownership_metrics")).scalar()
+    if latest_ksei_db is not None:
+        ksei_snapshot_date = latest_ksei_db.date() if hasattr(latest_ksei_db, "date") else latest_ksei_db
     else:
-        first_of_this_month = date(year, month, 1)
-        prev_month_end = first_of_this_month - timedelta(days=1)
-        first_of_prev_month = date(prev_month_end.year, prev_month_end.month, 1)
-        ksei_snapshot_date = first_of_prev_month - timedelta(days=1)
+        year = latest_price_date.year
+        month = latest_price_date.month
+        day = latest_price_date.day
+
+        if day >= 10:
+            first_of_this_month = date(year, month, 1)
+            ksei_snapshot_date = first_of_this_month - timedelta(days=1)
+        else:
+            first_of_this_month = date(year, month, 1)
+            prev_month_end = first_of_this_month - timedelta(days=1)
+            first_of_prev_month = date(prev_month_end.year, prev_month_end.month, 1)
+            ksei_snapshot_date = first_of_prev_month - timedelta(days=1)
 
     ksei_label = f"{ksei_snapshot_date.day} {MONTH_NAMES_ID[ksei_snapshot_date.month - 1]} {ksei_snapshot_date.year}"
     price_label = f"{latest_price_date.day} {MONTH_NAMES_ID[latest_price_date.month - 1]} {latest_price_date.year}"
-    update_lag_label = f"Data Resmi KSEI/BAE per {ksei_label} (T+10) • Harga Pasar {price_label}"
+    update_lag_label = f"Data Resmi KSEI/BAE per {ksei_label} • Harga Pasar {price_label}"
 
     return latest_price_date, ksei_snapshot_date, ksei_label, price_label, update_lag_label
 
