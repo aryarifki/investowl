@@ -15,6 +15,7 @@ import numpy as np
 import pandas as pd
 import seaborn as sns
 from math import erfc, sqrt
+from scipy import stats as scipy_stats
 
 from . import storage
 
@@ -64,6 +65,10 @@ def _forward_return_frame(
     if price_df.empty:
         return pd.DataFrame()
     df = price_df.sort_values(["ticker", "date"]).copy()
+    df["close"] = pd.to_numeric(df["close"], errors="coerce")
+    df = df[df["close"] > 0].copy()
+    if df.empty:
+        return pd.DataFrame()
     for h in horizons:
         df[f"fwd_return_{h}d"] = df.groupby("ticker")["close"].shift(-h) / df["close"] - 1.0
     return df[["ticker", "date", "close", *[f"fwd_return_{h}d" for h in horizons]]]
@@ -305,6 +310,68 @@ def plot_broker_distribution(ticker: str, trade_date: pd.Timestamp | str | None 
     return fig
 
 
+def _newey_west_se(values: np.ndarray, maxlags: int) -> float:
+    """Newey-West HAC standard error for possibly overlapping forward returns."""
+    vals = np.asarray(values, dtype=float)
+    vals = vals[np.isfinite(vals)]
+    n = len(vals)
+    if n < 2:
+        return float("nan")
+    demeaned = vals - vals.mean()
+    gamma0 = float(np.dot(demeaned, demeaned) / (n - 1))
+    if gamma0 <= 0.0:
+        return float("nan")
+    lrv = gamma0
+    max_l = max(0, min(int(maxlags), n - 2))
+    for lag in range(1, max_l + 1):
+        w = 1.0 - lag / (max_l + 1.0)
+        gamma_k = float(np.dot(demeaned[lag:], demeaned[:-lag]) / (n - 1))
+        lrv += 2.0 * w * gamma_k
+    lrv = max(lrv, gamma0 * 0.1, 1e-12)
+    return float(np.sqrt(lrv / n))
+
+
+def _benjamini_hochberg(pvals: list[float] | np.ndarray) -> np.ndarray:
+    """Compute Benjamini-Hochberg FDR-adjusted q-values, preserving NaNs."""
+    arr = np.asarray(pvals, dtype=float)
+    out = np.full(len(arr), np.nan, dtype=float)
+    valid_mask = np.isfinite(arr)
+    valid_idx = np.where(valid_mask)[0]
+    m = len(valid_idx)
+    if m == 0:
+        return out
+    p_valid = arr[valid_idx]
+    order = np.argsort(p_valid, kind="mergesort")
+    p_sorted = p_valid[order]
+    ranks = np.arange(1, m + 1, dtype=float)
+    q_sorted = p_sorted * m / ranks
+    q_sorted = np.minimum.accumulate(q_sorted[::-1])[::-1]
+    q_sorted = np.clip(q_sorted, 0.0, 1.0)
+    adj_valid = np.empty(m, dtype=float)
+    adj_valid[order] = q_sorted
+    out[valid_idx] = adj_valid
+    return out
+
+
+def _holm_bonferroni_lags(p_vals: dict[int, float]) -> tuple[int, float, float]:
+    """Apply step-down Holm-Bonferroni correction across tested lags."""
+    items = [(int(lag), float(p)) for lag, p in p_vals.items() if p is not None and np.isfinite(p)]
+    if not items:
+        raise ValueError("No finite lag p-values available for Holm correction")
+    items.sort(key=lambda pair: (pair[1], pair[0]))
+    m = len(items)
+    adj_list: list[float] = []
+    prev_adj = 0.0
+    for i, (_, p_i) in enumerate(items):
+        adj_i = min(1.0, (m - i) * p_i)
+        adj_i = max(adj_i, prev_adj)
+        prev_adj = adj_i
+        adj_list.append(adj_i)
+    best_lag, raw_min_p = items[0]
+    min_adj_p = adj_list[0]
+    return best_lag, float(min_adj_p), float(raw_min_p)
+
+
 def broker_alpha_scan(
     tickers: list[str] | None = None,
     horizon: int = 5,
@@ -316,8 +383,8 @@ def broker_alpha_scan(
 ) -> pd.DataFrame:
     """Find broker/ticker combinations where repeated net-buy events precede gains.
 
-    Uses a one-sided normal approximation on the mean forward return. This is a
-    screening statistic, not proof of causality.
+    Uses a one-sided Student-t test with Newey-West HAC standard errors on chronologically
+    ordered events and Benjamini-Hochberg FDR control. Screening statistic, not proof of causality.
     """
     if activity is None:
         activity = storage.read_broker_activity(tickers)
@@ -333,19 +400,21 @@ def broker_alpha_scan(
         return pd.DataFrame()
 
     rows = []
+    min_req = max(min_events, 5)
     for keys, g in sub.groupby(list(group_by)):
         if not isinstance(keys, tuple):
             keys = (keys,)
+        g = g.sort_values("date")
         n = len(g)
         if n < min_events:
             continue
-        vals = g[target_col].astype(float)
-        mean = vals.mean()
-        median = vals.median()
-        win_rate = (vals > 0).mean()
-        std = vals.std(ddof=1)
-        t_stat = mean / (std / np.sqrt(n)) if std and std > 0 else np.nan
-        p_value = 0.5 * erfc(float(t_stat) / sqrt(2)) if pd.notna(t_stat) else np.nan
+        vals = g[target_col].astype(float).to_numpy()
+        mean = float(np.mean(vals))
+        median = float(np.median(vals))
+        win_rate = float(np.mean(vals > 0))
+        se_hac = _newey_west_se(vals, maxlags=max(0, min(horizon - 1, n - 2)))
+        t_stat = float(mean / se_hac) if (pd.notna(se_hac) and se_hac > 0) else np.nan
+        p_value = float(scipy_stats.t.sf(t_stat, df=n - 1)) if (pd.notna(t_stat) and n >= 2) else np.nan
         row = {col: key for col, key in zip(group_by, keys)}
         row.update({
             "n_events": n,
@@ -354,17 +423,34 @@ def broker_alpha_scan(
             "win_rate": win_rate,
             "avg_net_value": g["net_value"].mean(),
             "total_net_value": g["net_value"].sum(),
+            "se_hac": se_hac,
             "t_stat": t_stat,
             "p_value_one_sided": p_value,
-            "significant": bool(n >= 5 and pd.notna(p_value) and p_value < 0.05 and mean > 0),
             "status": "ok" if n >= 5 else "need >=5 events",
         })
         rows.append(row)
     if not rows:
         return pd.DataFrame()
+
+    out = pd.DataFrame(rows)
+    if "ticker" in group_by:
+        out["p_value_fdr"] = np.nan
+        for _, idx in out.groupby("ticker").groups.items():
+            out.loc[idx, "p_value_fdr"] = _benjamini_hochberg(out.loc[idx, "p_value_one_sided"].to_numpy())
+    else:
+        out["p_value_fdr"] = _benjamini_hochberg(out["p_value_one_sided"].to_numpy())
+
+    out["significant"] = (
+        (out["n_events"] >= min_req)
+        & out["p_value_fdr"].notna()
+        & (out["p_value_fdr"] < 0.05)
+        & (out["mean_fwd_return"] > 0)
+    )
     return (
-        pd.DataFrame(rows)
-        .sort_values(["significant", "p_value_one_sided", "mean_fwd_return"], ascending=[False, True, False])
+        out.sort_values(
+            ["significant", "p_value_fdr", "p_value_one_sided", "mean_fwd_return"],
+            ascending=[False, True, True, False],
+        )
         .reset_index(drop=True)
     )
 
@@ -594,10 +680,31 @@ def event_study_table(
     horizons: tuple[int, ...] = (1, 3, 5, 10),
     lookback_days: int | None = 90,
     signals: list[str] | tuple[str, ...] | None = None,
+    price_df: pd.DataFrame | None = None,
+    broker_df: pd.DataFrame | None = None,
+    end_date: str | pd.Timestamp | None = None,
+    min_event_spacing: int = 5,
 ) -> pd.DataFrame:
     """Normalized price paths after each signal date, rebased to 100 at t=0."""
-    price_df = storage.read_prices(tickers).sort_values(["ticker", "date"]).reset_index(drop=True)
-    broker_df = storage.read_broker_flow(tickers).sort_values(["ticker", "date"]).reset_index(drop=True)
+    end_str = pd.Timestamp(end_date).strftime("%Y-%m-%d") if end_date is not None else None
+    if price_df is None:
+        price_df = storage.read_prices(tickers, end_date=end_str)
+    if broker_df is None:
+        broker_df = storage.read_broker_flow(tickers, end_date=end_str)
+    if price_df.empty or broker_df.empty:
+        return pd.DataFrame()
+
+    price_df = price_df.copy()
+    broker_df = broker_df.copy()
+    price_df["close"] = pd.to_numeric(price_df["close"], errors="coerce")
+    price_df = price_df[price_df["close"] > 0]
+    if end_date is not None:
+        end_ts = pd.Timestamp(end_date)
+        price_df = price_df[pd.to_datetime(price_df["date"]) <= end_ts]
+        broker_df = broker_df[pd.to_datetime(broker_df["date"]) <= end_ts]
+
+    price_df = price_df.sort_values(["ticker", "date"]).reset_index(drop=True)
+    broker_df = broker_df.sort_values(["ticker", "date"]).reset_index(drop=True)
     if price_df.empty or broker_df.empty:
         return pd.DataFrame()
 
@@ -612,12 +719,23 @@ def event_study_table(
     horizon_cols = [0, *horizons]
     for ticker, ticker_broker in broker_df.groupby("ticker"):
         ticker_prices = price_df[price_df["ticker"] == ticker].reset_index(drop=True)
-        for signal_row in ticker_broker.itertuples():
+        last_idx_by_signal: dict[str, int] = {}
+        for signal_row in ticker_broker.sort_values("date").itertuples():
             matched = ticker_prices.index[ticker_prices["date"] == signal_row.date]
             if len(matched) == 0:
                 continue
             start_idx = int(matched[0])
             start_close = float(ticker_prices.loc[start_idx, "close"])
+            if start_close <= 0:
+                continue
+            sig_key = str(getattr(signal_row, "bandar_signal", "") or "")
+            if (
+                min_event_spacing > 0
+                and sig_key in last_idx_by_signal
+                and (start_idx - last_idx_by_signal[sig_key]) < min_event_spacing
+            ):
+                continue
+            last_idx_by_signal[sig_key] = start_idx
             row = {
                 "ticker": ticker,
                 "signal_date": signal_row.date,
@@ -746,40 +864,51 @@ def causality_foreign_vs_price(
     if prices is None:
         prices = storage.read_prices([ticker], start_date=start_date).sort_values("date")
     else:
-        prices = prices.sort_values("date")
+        prices = prices.sort_values("date").copy()
         if lookback_days and len(prices) > lookback_days:
             prices = prices.tail(lookback_days)
 
     if flow is None:
         flow = storage.read_broker_flow([ticker], start_date=start_date).sort_values("date")
     else:
-        flow = flow.sort_values("date")
+        flow = flow.sort_values("date").copy()
         if lookback_days and len(flow) > lookback_days:
             flow = flow.tail(lookback_days)
 
     if prices.empty or flow.empty:
         return None
 
-    df = pd.merge(prices[["date", "close"]], flow[["date", "foreign_net_broker"]], on="date", how="inner")
-    df["return"] = _make_stationary(df["close"].pct_change())
-    df["foreign_net_broker"] = _make_stationary(df["foreign_net_broker"])
+    prices = prices.copy()
+    prices["date"] = pd.to_datetime(prices["date"])
+    prices["close"] = pd.to_numeric(prices["close"], errors="coerce")
+    prices = prices[prices["close"] > 0].copy()
+    if prices.empty:
+        return None
+    prices["return"] = prices["close"].pct_change()
+
+    flow_daily = flow.copy()
+    flow_daily["date"] = pd.to_datetime(flow_daily["date"])
+    flow_daily = flow_daily.groupby("date", as_index=False)["foreign_net_broker"].sum()
+
+    df = pd.merge(prices[["date", "return"]], flow_daily, on="date", how="left")
+    df["foreign_net_broker"] = _make_stationary(df["foreign_net_broker"].fillna(0.0))
     df = df.dropna(subset=["return", "foreign_net_broker"])
 
-    if len(df) < max_lags * 3 + 2:
+    if len(df) < max_lags * 3 + 2 or df["return"].std() == 0 or df["foreign_net_broker"].std() == 0:
         return None
 
     data = df[["return", "foreign_net_broker"]].values
     try:
         results = grangercausalitytests(data, maxlag=max_lags)
         p_values = {lag: results[lag][0]["ssr_ftest"][1] for lag in range(1, max_lags + 1)}
-        min_p = min(p_values.values())
-        best_lag = [lag for lag, p in p_values.items() if p == min_p][0]
+        best_lag, min_adj_p, raw_min_p = _holm_bonferroni_lags(p_values)
 
         return {
             "ticker": ticker,
             "best_lag": best_lag,
-            "min_p_value": min_p,
-            "is_significant": bool(min_p < 0.05),
+            "min_p_value": min_adj_p,
+            "raw_min_p_value": raw_min_p,
+            "is_significant": bool(min_adj_p < 0.05),
             "n_obs": len(df),
         }
     except Exception:
@@ -809,14 +938,14 @@ def causality_by_participant(
     if prices is None:
         prices = storage.read_prices([ticker], start_date=start_date).sort_values("date")
     else:
-        prices = prices.sort_values("date")
+        prices = prices.sort_values("date").copy()
         if lookback_days and len(prices) > lookback_days:
             prices = prices.tail(lookback_days)
 
     if activity is None:
         activity = storage.read_broker_activity([ticker], start_date=start_date).sort_values("date")
     else:
-        activity = activity.sort_values("date")
+        activity = activity.sort_values("date").copy()
         if not prices.empty and "date" in activity.columns:
             min_date = prices["date"].min()
             activity = activity[pd.to_datetime(activity["date"]) >= pd.to_datetime(min_date)]
@@ -825,37 +954,44 @@ def causality_by_participant(
         return pd.DataFrame()
 
     prices = prices.copy()
+    prices["date"] = pd.to_datetime(prices["date"])
+    prices["close"] = pd.to_numeric(prices["close"], errors="coerce")
+    prices = prices[prices["close"] > 0].copy()
+    if prices.empty:
+        return pd.DataFrame()
     prices["return"] = prices["close"].pct_change()
-    grouped = activity.groupby(["date", "participant_type"])["net_value"].sum().reset_index()
+
+    act = activity.copy()
+    act["date"] = pd.to_datetime(act["date"])
+    grouped = act.groupby(["date", "participant_type"])["net_value"].sum().reset_index()
 
     results_list = []
     for ptype in grouped["participant_type"].dropna().unique():
         sub = grouped[grouped["participant_type"] == ptype]
-        df = pd.merge(prices[["date", "return"]], sub[["date", "net_value"]], on="date", how="inner")
-        df["return"] = _make_stationary(df["return"])
-        df["net_value"] = _make_stationary(df["net_value"])
-        df = df.dropna()
-        if len(df) < max_lags * 3 + 2:
+        df = pd.merge(prices[["date", "return"]], sub[["date", "net_value"]], on="date", how="left")
+        df["net_value"] = _make_stationary(df["net_value"].fillna(0.0))
+        df = df.dropna(subset=["return", "net_value"])
+        if len(df) < max_lags * 3 + 2 or df["return"].std() == 0 or df["net_value"].std() == 0:
             continue
 
         data = df[["return", "net_value"]].values
         try:
             res = grangercausalitytests(data, maxlag=max_lags)
             p_vals = {lag: res[lag][0]["ssr_ftest"][1] for lag in range(1, max_lags + 1)}
-            min_p = min(p_vals.values())
-            best_lag = [lag for lag, p in p_vals.items() if p == min_p][0]
+            best_lag, min_adj_p, raw_min_p = _holm_bonferroni_lags(p_vals)
             results_list.append({
                 "participant_type": ptype,
                 "best_lag": best_lag,
-                "p_value": min_p,
-                "significant": bool(min_p < 0.05),
+                "p_value": min_adj_p,
+                "raw_p_value": raw_min_p,
+                "significant": bool(min_adj_p < 0.05),
             })
         except Exception:
             pass
 
     if not results_list:
         return pd.DataFrame()
-    return pd.DataFrame(results_list).sort_values("p_value")
+    return pd.DataFrame(results_list).sort_values("p_value").reset_index(drop=True)
 
 
 def causality_by_broker(
@@ -882,14 +1018,14 @@ def causality_by_broker(
     if prices is None:
         prices = storage.read_prices([ticker], start_date=start_date).sort_values("date")
     else:
-        prices = prices.sort_values("date")
+        prices = prices.sort_values("date").copy()
         if lookback_days and len(prices) > lookback_days:
             prices = prices.tail(lookback_days)
 
     if activity is None:
         activity = storage.read_broker_activity([ticker], start_date=start_date).sort_values("date")
     else:
-        activity = activity.sort_values("date")
+        activity = activity.sort_values("date").copy()
         if not prices.empty and "date" in activity.columns:
             min_date = prices["date"].min()
             activity = activity[pd.to_datetime(activity["date"]) >= pd.to_datetime(min_date)]
@@ -898,11 +1034,19 @@ def causality_by_broker(
         return pd.DataFrame()
 
     prices = prices.copy()
+    prices["date"] = pd.to_datetime(prices["date"])
+    prices["close"] = pd.to_numeric(prices["close"], errors="coerce")
+    prices = prices[prices["close"] > 0].copy()
+    if prices.empty:
+        return pd.DataFrame()
     prices["return"] = prices["close"].pct_change()
+
+    act = activity.copy()
+    act["date"] = pd.to_datetime(act["date"])
 
     # Filter top brokers by absolute net value to save computation
     top_brokers = (
-        activity.assign(abs_net=activity["net_value"].abs())
+        act.assign(abs_net=act["net_value"].abs())
         .groupby("broker_code")["abs_net"]
         .sum()
         .sort_values(ascending=False)
@@ -911,7 +1055,7 @@ def causality_by_broker(
     )
 
     grouped = (
-        activity[activity["broker_code"].isin(top_brokers)]
+        act[act["broker_code"].isin(top_brokers)]
         .groupby(["date", "broker_code"])["net_value"]
         .sum()
         .reset_index()
@@ -920,33 +1064,29 @@ def causality_by_broker(
     results_list = []
     for broker in grouped["broker_code"].unique():
         sub = grouped[grouped["broker_code"] == broker]
-        df = pd.merge(prices[["date", "return"]], sub[["date", "net_value"]], on="date", how="inner")
-        df["return"] = _make_stationary(df["return"])
-        df["net_value"] = _make_stationary(df["net_value"])
-        df = df.dropna()
-        # Ensure we have enough data and variation
-        if len(df) < max_lags * 3 + 2 or df["net_value"].std() == 0:
+        df = pd.merge(prices[["date", "return"]], sub[["date", "net_value"]], on="date", how="left")
+        df["net_value"] = _make_stationary(df["net_value"].fillna(0.0))
+        df = df.dropna(subset=["return", "net_value"])
+        if len(df) < max_lags * 3 + 2 or df["return"].std() == 0 or df["net_value"].std() == 0:
             continue
 
         data = df[["return", "net_value"]].values
         try:
             res = grangercausalitytests(data, maxlag=max_lags)
             p_vals = {lag: res[lag][0]["ssr_ftest"][1] for lag in range(1, max_lags + 1)}
-            min_p = min(p_vals.values())
-            best_lag = [lag for lag, p in p_vals.items() if p == min_p][0]
+            best_lag, min_adj_p, raw_min_p = _holm_bonferroni_lags(p_vals)
             results_list.append({
                 "broker_code": broker,
                 "best_lag": best_lag,
-                "p_value": min_p,
-                "significant": bool(min_p < 0.05),
+                "p_value": min_adj_p,
+                "raw_p_value": raw_min_p,
             })
         except Exception:
             pass
 
     if not results_list:
         return pd.DataFrame()
-    return pd.DataFrame(results_list).sort_values("p_value")
-            
-    if not results_list:
-        return pd.DataFrame()
-    return pd.DataFrame(results_list).sort_values("p_value")
+    out = pd.DataFrame(results_list)
+    out["p_value_fdr"] = _benjamini_hochberg(out["p_value"].to_numpy())
+    out["significant"] = out["p_value_fdr"].notna() & (out["p_value_fdr"] < 0.05)
+    return out.sort_values(["p_value_fdr", "p_value"]).reset_index(drop=True)
