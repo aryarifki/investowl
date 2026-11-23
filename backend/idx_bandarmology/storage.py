@@ -17,13 +17,14 @@ from sqlalchemy import create_engine, text
 
 from . import config
 
-# SQLAlchemy engine dengan Connection Pool yang stabil untuk FastAPI
+# SQLAlchemy engine dengan Connection Pool ramping untuk menghemat RAM idle kontainer
 engine = create_engine(
     config.DATABASE_URL,
     pool_pre_ping=True,
-    pool_size=20,
-    max_overflow=10,
-    pool_recycle=1800,
+    pool_size=3,
+    max_overflow=5,
+    pool_recycle=300,
+    pool_timeout=20,
 )
 
 # ── schema ───────────────────────────────────────────────────────────────────

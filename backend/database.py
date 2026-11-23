@@ -6,13 +6,15 @@ from sqlalchemy.orm import DeclarativeBase, sessionmaker
 
 from config import settings
 
-# Penambahan pool_recycle=3600 (1 jam) untuk mencegah koneksi idle terputus diam-diam oleh PostgreSQL
+# Dioptimasi untuk menghemat RAM idle kontainer:
+# pool_size diperkecil dari 10 ke 3, pool_recycle dari 3600 ke 300s, max_overflow 5
 engine = create_engine(
     settings.DATABASE_URL, 
     pool_pre_ping=True, 
-    pool_size=10, 
-    max_overflow=20,
-    pool_recycle=3600
+    pool_size=3, 
+    max_overflow=5,
+    pool_recycle=300,
+    pool_timeout=20
 )
 
 SessionLocal = sessionmaker(bind=engine, autocommit=False, autoflush=False)
