@@ -117,3 +117,56 @@ def test_empty_dataframe_input():
     assert res["buyers"] == []
     assert res["sellers"] == []
     assert res["edges"] == []
+
+
+def test_vwap_avg_ignores_zero_lot_days_and_weights_by_lot():
+    from services.bandarmology_service import broker_distribution_data_range
+
+    df = pd.DataFrame({
+        "date": pd.to_datetime(["2026-09-01", "2026-09-02", "2026-09-03"]),
+        "broker_code": ["AK", "AK", "YP"],
+        "participant_type": ["Asing", "Asing", "Lokal"],
+        # Day 1: 1,000 lots @ 1,000 IDR = 100M; Day 2: 9,000 lots @ 2,000 IDR = 1,800M -> VWAP = 1,900 (NOT unweighted mean 1,500)
+        "buy_value": [100_000_000.0, 1_800_000_000.0, 0.0],
+        "sell_value": [0.0, 0.0, 1_900_000_000.0],
+        "net_value": [100_000_000.0, 1_800_000_000.0, -1_900_000_000.0],
+        "frequency": [10, 90, 50],
+        "buy_lot": [1_000, 9_000, 0],
+        "sell_lot": [0, 0, 10_000],
+        "buy_avg_price": [1000.0, 2000.0, 0.0],
+        "sell_avg_price": [0.0, 0.0, 1900.0],
+    })
+    res = broker_distribution_data_range(df, "2026-09-01", "2026-09-03")
+    ak = next(b for b in res["buyers"] if b["broker"] == "AK")
+    yp = next(s for s in res["sellers"] if s["broker"] == "YP")
+    assert abs(ak["buy_avg"] - 1900.0) < 1e-6
+    assert abs(yp["sell_avg"] - 1900.0) < 1e-6
+    assert res["dist_date"] == "2026-09-03"
+
+
+def test_broker_compare_data_rp_billions_fillna_and_case_insensitive():
+    from services.bandarmology_service import broker_compare_data
+
+    df = pd.DataFrame({
+        "date": pd.to_datetime(["2026-09-01", "2026-09-02", "2026-09-02"]),
+        "broker_code": ["AK", "AK", "YP"],
+        "net_value": [2_000_000_000.0, 1_000_000_000.0, -500_000_000.0],
+    })
+    cum = broker_compare_data(df, ["AK", "YP"], flow_mode="cumulative")
+    assert len(cum) == 2
+    assert cum[0] == {"date": "2026-09-01", "AK": 2.0, "YP": 0.0}
+    assert cum[1] == {"date": "2026-09-02", "AK": 3.0, "YP": -0.5}
+
+    daily = broker_compare_data(df, ["AK", "YP"], flow_mode="Daily")
+    assert daily[1] == {"date": "2026-09-02", "AK": 1.0, "YP": -0.5}
+
+
+def test_conviction_components_monotonic_and_smooth():
+    from services.bandarmology_service import p_value_component, foreign_component
+
+    assert p_value_component(None) <= p_value_component(0.5)
+    assert p_value_component(0.01) > p_value_component(0.05) > p_value_component(0.10) > p_value_component(0.25)
+
+    assert abs(foreign_component(1.0) - foreign_component(-1.0)) < 0.01
+    assert foreign_component(50_000_000_000.0) > foreign_component(5_000_000_000.0) > 50.0
+    assert foreign_component(-50_000_000_000.0) < foreign_component(-5_000_000_000.0) < 50.0

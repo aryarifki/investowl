@@ -200,3 +200,69 @@ def test_confluence_screener_cold_cache_and_free_float_public_exclusion():
         assert by_tk[tk]["free_float_est"] > 40.0, f"{tk} free_float_est wrong: {by_tk[tk]['free_float_est']}"
         assert "LOW_FLOAT" not in by_tk[tk]["quick_tags"], f"{tk} wrongly tagged LOW_FLOAT"
 
+
+def test_confluence_screener_directional_foreign_hmm_consistency(monkeypatch):
+    """Positive latest foreign net flow must never be labeled Distribution, and negative must never be Accumulation."""
+    import pandas as pd
+    import routers.signal as signal_router
+    from idx_bandarmology import storage
+
+    dates = pd.bdate_range("2026-10-01", periods=10)
+    # 9 days of huge +50B foreign inflows followed by a tiny +0.1B inflow -> negative z-score, still positive latest flow!
+    flow_rows = [
+        {
+            "ticker": "BBCA",
+            "date": d,
+            "bandar_signal": "AKUMULASI",
+            "bandar_signal_score": 1,
+            "foreign_net_broker": 50e9 if i < 9 else 1e8,
+            "total_value": 100e9,
+        }
+        for i, d in enumerate(dates)
+    ] + [
+        {
+            "ticker": "BBRI",
+            "date": d,
+            "bandar_signal": "DISTRIBUSI",
+            "bandar_signal_score": -1,
+            "foreign_net_broker": -50e9 if i < 9 else -1e8,
+            "total_value": 100e9,
+        }
+        for i, d in enumerate(dates)
+    ]
+    px_rows = [
+        {"ticker": tk, "date": d, "close": 1000.0 + i * 5}
+        for tk in ("BBCA", "BBRI")
+        for i, d in enumerate(dates)
+    ]
+    act_rows = [
+        {
+            "ticker": tk,
+            "date": d,
+            "broker_code": "AK",
+            "participant_type": "Asing",
+            "buy_value": 1e9,
+            "sell_value": 0.0,
+            "net_value": 1e9,
+            "buy_lot": 10000,
+            "sell_lot": 0,
+            "frequency": 10,
+        }
+        for tk in ("BBCA", "BBRI")
+        for d in dates
+    ]
+
+    monkeypatch.setattr(signal_router.cache, "get", lambda *a, **k: None)
+    monkeypatch.setattr(signal_router.cache, "set", lambda *a, **k: None)
+    monkeypatch.setattr(storage, "read_broker_flow", lambda *a, **k: pd.DataFrame(flow_rows))
+    monkeypatch.setattr(storage, "read_prices", lambda *a, **k: pd.DataFrame(px_rows))
+    monkeypatch.setattr(storage, "read_broker_activity", lambda *a, **k: pd.DataFrame(act_rows))
+
+    resp = client.get("/api/signal/confluence-screener?tickers=BBCA,BBRI&window_days=20")
+    assert resp.status_code == 200
+    by_tk = {row["ticker"]: row for row in resp.json()["data"]}
+    assert by_tk["BBCA"]["foreign_hmm_state"] == "Slowing Accumulation"
+    assert "Distribution" not in by_tk["BBCA"]["foreign_hmm_state"]
+    assert by_tk["BBRI"]["foreign_hmm_state"] == "Slowing Distribution"
+    assert "Accumulation" not in by_tk["BBRI"]["foreign_hmm_state"]
+

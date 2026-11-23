@@ -30,6 +30,9 @@ from services.bandarmology_service import (
     profile_broker_detail_table as _profile_broker_detail_table,
     get_dynamic_universe,
     compute_daily_summary,
+    ACC_SIGNALS,
+    DIST_SIGNALS,
+    SMART_PROFILES,
     summary_cache,
     detail_cache,
     brokerflow_cache,
@@ -104,53 +107,32 @@ def metrics(ticker: str, date: str | None = None, window: int = 20):
             flow_win.sort_values("date").tail(5)["foreign_net_broker"].fillna(0).sum()
         )
 
-    top_buy, top_sell = analysis.top_net_broker_summary(ticker, trade_date=ts, top_n=6)
+    top_buy, top_sell = analysis.top_net_broker_summary(ticker, trade_date=ts, top_n=6, activity=activity_df)
 
     signal_row = {}
     if not flow_win.empty:
         signal_row = flow_win.sort_values("date").iloc[-1].to_dict()
 
-    causality = analysis.causality_foreign_vs_price(ticker, max_lags=5, prices=price_df, flow=flow_df)
-    p = None if causality is None else causality.get("min_p_value")
-    if p is None or p != p:
-        p_score = 50
-    elif p <= 0.01:
-        p_score = 100
-    elif p <= 0.05:
-        p_score = 80
-    elif p <= 0.10:
-        p_score = 55
-    else:
-        p_score = 20
-
-    raw = str(signal_row.get("bandar_signal") or "").upper()
-    s_map = {
-        "AKUMULASI_KUAT": 100, "STRONG_ACCUMULATION": 100,
-        "AKUMULASI": 80, "ACCUMULATION": 80, "NET_BUY": 80,
-        "NETRAL": 50, "NEUTRAL": 50,
-        "DISTRIBUSI": 25, "DISTRIBUTION": 25, "NET_SELL": 25,
-        "DISTRIBUSI_KUAT": 0, "STRONG_DISTRIBUTION": 0,
-    }
-    s_score = s_map.get(raw, 40)
-
-    f_score = 50
-    if foreign_5d is not None:
-        f_score = 100 if foreign_5d > 0 else (0 if foreign_5d < 0 else 50)
-
-    w_score, w_note = 50.0, "No broker validation sample"
     scan = analysis.broker_alpha_scan(
         [ticker], horizon=10, min_events=5, min_net_value=0,
         group_by=("ticker", "broker_code"),
+        activity=activity_df, price_df=price_df,
     )
-    if not scan.empty:
-        r = scan.sort_values(
-            ["significant", "p_value_one_sided", "mean_fwd_return"],
-            ascending=[False, True, False],
-        ).iloc[0]
-        w_score = max(0.0, min(100.0, float(r.get("win_rate", 0.5)) * 100))
-        w_note = r["broker_code"] + " win rate " + format(r["win_rate"], ".0%")
-
-    score = p_score * 0.30 + s_score * 0.30 + f_score * 0.20 + w_score * 0.20
+    conv = _conviction_score(
+        signal_row.get("bandar_signal"),
+        foreign_5d,
+        scan,
+        ticker,
+        prices=price_df,
+        flow=flow_df,
+    )
+    score = float(conv["score"])
+    p = conv["p_value"]
+    p_score = conv["causality_component"]
+    s_score = conv["signal_component"]
+    f_score = conv["foreign_component"]
+    w_score = conv["broker_component"]
+    w_note = conv["broker_note"]
 
     smart_cum = None
     if not act_win.empty and "broker_code" in act_win.columns:
@@ -220,9 +202,9 @@ def broker_compare(ticker: str, window: int = 20, mode: str = "cumulative"):
     if win.empty:
         return {"data": []}
     pivot = win.pivot_table(
-        index="date", columns="broker_code", values="net_value", aggfunc="sum"
-    ).sort_index()
-    if mode == "cumulative":
+        index="date", columns="broker_code", values="net_value", aggfunc="sum", fill_value=0.0
+    ).sort_index().fillna(0.0)
+    if str(mode or "").strip().lower() == "cumulative":
         pivot = pivot.cumsum()
     data = []
     for idx, row in pivot.iterrows():
@@ -422,315 +404,6 @@ def daily_summary(universe_mode: str = "all", refresh: int = 0):
 # Ticker Detail Endpoint
 # ============================================================
 
-def _clean_detail(obj):
-    if isinstance(obj, dict):
-        return {k: _clean_detail(v) for k, v in obj.items()}
-    if isinstance(obj, list):
-        return [_clean_detail(v) for v in obj]
-    if isinstance(obj, float) and (pd.isna(obj) or np.isinf(obj)):
-        return None
-    if hasattr(obj, "item"):
-        return obj.item()
-    return obj
-
-
-def _fmt_signal(value):
-    if value is None or pd.isna(value):
-        return "-"
-    mapping = {
-        "AKUMULASI_KUAT": "Strong Accumulation",
-        "AKUMULASI": "Accumulation",
-        "DISTRIBUSI_KUAT": "Strong Distribution",
-        "DISTRIBUSI": "Distribution",
-        "NETRAL": "Neutral",
-        "STRONG_ACCUMULATION": "Strong Accumulation",
-        "ACCUMULATION": "Accumulation",
-        "NET_BUY": "Net Buy",
-        "STRONG_DISTRIBUTION": "Strong Distribution",
-        "DISTRIBUTION": "Distribution",
-        "NET_SELL": "Net Sell",
-        "NEUTRAL": "Neutral",
-    }
-    return mapping.get(str(value), str(value).replace("_", " ").title())
-
-
-def _participant_label(value):
-    return {"Asing": "FOREIGN", "Lokal": "LOCAL", "Pemerintah": "GOV"}.get(str(value), str(value or "-"))
-
-
-def _price_at_or_before(price_df, ts):
-    sub = price_df[price_df["date"] <= ts].sort_values("date")
-    return None if sub.empty else sub.iloc[-1]
-
-
-def _return_to_date(price_df, ts, periods):
-    sub = price_df[price_df["date"] <= ts].sort_values("date")
-    if len(sub) <= periods:
-        return None
-    latest = float(sub.iloc[-1]["close"])
-    base = float(sub.iloc[-periods - 1]["close"])
-    return latest / base - 1 if base else None
-
-
-def _flow_row_at(flow_df, ticker, ts):
-    sub = flow_df[(flow_df["ticker"] == ticker) & (flow_df["date"] <= ts)].sort_values("date")
-    return {} if sub.empty else sub.iloc[-1].to_dict()
-
-
-def _latest_activity_date(activity_df, ticker, ts):
-    sub = activity_df[(activity_df["ticker"] == ticker) & (activity_df["date"] <= ts)]
-    if sub.empty:
-        return None
-    return pd.Timestamp(sub["date"].max())
-
-
-ACC_SIGNALS = {"STRONG_ACCUMULATION", "ACCUMULATION", "NET_BUY", "AKUMULASI_KUAT", "AKUMULASI"}
-DIST_SIGNALS = {"STRONG_DISTRIBUTION", "DISTRIBUTION", "NET_SELL", "DISTRIBUSI_KUAT", "DISTRIBUSI"}
-SMART_PROFILES = {"smart_foreign", "local_institutional"}
-
-def _label_component(signal):
-    raw = str(signal or "").upper()
-    if raw in {"AKUMULASI_KUAT", "STRONG_ACCUMULATION"}: return 100
-    if raw in {"AKUMULASI", "ACCUMULATION", "NET_BUY"}: return 80
-    if raw in {"NETRAL", "NEUTRAL"}: return 50
-    if raw in {"DISTRIBUSI", "DISTRIBUTION", "NET_SELL"}: return 25
-    if raw in {"DISTRIBUSI_KUAT", "STRONG_DISTRIBUTION"}: return 0
-    return 40
-
-def _p_value_component(p_value):
-    if p_value is None or pd.isna(p_value): return 50
-    if p_value <= 0.01: return 100
-    if p_value <= 0.05: return 80
-    if p_value <= 0.10: return 55
-    return 20
-
-def _foreign_component(value):
-    if value is None or pd.isna(value): return 50
-    if value > 0: return 100
-    if value < 0: return 0
-    return 50
-
-def _broker_win_component(scan_df, ticker):
-    if scan_df.empty: return 50, "No broker validation sample"
-    sub = scan_df[scan_df["ticker"] == ticker].copy() if "ticker" in scan_df.columns else scan_df.copy()
-    if sub.empty: return 50, "No broker validation sample"
-    sub = sub.sort_values(["significant", "p_value_one_sided", "mean_fwd_return"], ascending=[False, True, False])
-    row = sub.iloc[0]
-    win_rate = float(row.get("win_rate", 0.5))
-    return max(0, min(100, win_rate * 100)), str(row.get("broker_code", "-")) + " win rate " + "{:.0%}".format(win_rate)
-
-def _conviction_score(signal, foreign_5d, scan_df, ticker, prices=None, flow=None):
-    try:
-        causality = analysis.causality_foreign_vs_price(ticker, max_lags=5, prices=prices, flow=flow)
-    except Exception:
-        causality = None
-    p_value = None if not causality else float(causality.get("min_p_value", np.nan))
-    p_score = _p_value_component(p_value)
-    s_score = _label_component(signal)
-    f_score = _foreign_component(foreign_5d)
-    w_score, w_note = _broker_win_component(scan_df, ticker)
-    score = (p_score * 0.30) + (s_score * 0.30) + (f_score * 0.20) + (w_score * 0.20)
-    return {
-        "score": round(float(score), 1),
-        "p_value": None if p_value is None or pd.isna(p_value) else float(p_value),
-        "causality_component": float(p_score),
-        "signal_component": float(s_score),
-        "foreign_component": float(f_score),
-        "broker_component": float(w_score),
-        "broker_note": w_note,
-    }
-
-def _contradiction_alerts(signal, ret_5d, ret_10d, foreign_5d, smart_cum):
-    raw = str(signal or "").upper()
-    alerts = []
-    if raw in DIST_SIGNALS and ((ret_5d is not None and ret_5d > 0) or (ret_10d is not None and ret_10d > 0)):
-        alerts.append("Distribution while price is still rising — potential unfinished distribution or new buyer absorption. Monitor volume.")
-    if raw in ACC_SIGNALS and ret_5d is not None and ret_5d < 0:
-        alerts.append("Accumulation signal with negative 5D return — accumulation may be early, failed, or absorbed by larger supply.")
-    if foreign_5d is not None and foreign_5d < 0 and raw in ACC_SIGNALS:
-        alerts.append("Aggregate accumulation conflicts with foreign net selling — check whether the move is driven by local brokers.")
-    if smart_cum is not None and smart_cum < 0 and raw in ACC_SIGNALS:
-        alerts.append("Signal is accumulation but smart-money cumulative flow is negative in the selected window.")
-    return alerts
-
-def _smart_daily_from_activity(activity):
-    if activity.empty: return pd.DataFrame()
-    df = activity.copy()
-    df["profile"] = df["broker_code"].map(analysis.broker_profile_of)
-    df = df[df["profile"].isin(SMART_PROFILES)]
-    if df.empty: return pd.DataFrame()
-    daily = df.groupby("date")["net_value"].sum().reset_index(name="smart_net").sort_values("date")
-    daily["cumulative_net"] = daily["smart_net"].cumsum()
-    return daily
-
-def _profile_flow_from_activity(activity):
-    if activity.empty: return pd.DataFrame()
-    df = activity.copy()
-    df["profile"] = df["broker_code"].map(analysis.broker_profile_of)
-    broker_rows = (
-        df.groupby(["profile", "broker_code", "participant_type"], dropna=False)
-        .agg(net=("net_value", "sum"), buy=("buy_value", "sum"), sell=("sell_value", "sum"))
-        .reset_index()
-    )
-    rows = []
-    PROFILE_META = {
-        "smart_foreign": ("Foreign Smart Money", "Directional foreign institutions"),
-        "local_institutional": ("Local Institutions", "Local institution-like accounts"),
-        "market_maker": ("Market Makers", "Active on both sides; net position matters"),
-        "bandar_gorengan": ("Speculative Operators", "Speculative operator profile"),
-        "retail": ("Retail-Dominant", "Retail-heavy platforms"),
-        "lainnya": ("Other Brokers", "Outside defined behavioral profiles"),
-    }
-    for profile, (label, desc) in PROFILE_META.items():
-        members = broker_rows[broker_rows["profile"] == profile].copy()
-        if members.empty: continue
-        members["abs_net"] = members["net"].abs()
-        rows.append({
-            "profile": profile,
-            "label": label,
-            "description": desc,
-            "net": float(members["net"].sum()),
-            "top_brokers": members.sort_values("abs_net", ascending=False).head(6)[["broker_code", "participant_type", "net"]].to_dict("records"),
-        })
-    return pd.DataFrame(rows)
-
-def _profile_broker_detail_table(activity, profile_key=None):
-    if activity.empty: return []
-    df = activity.copy()
-    df["profile"] = df["broker_code"].map(analysis.broker_profile_of)
-    if profile_key:
-        df = df[df["profile"] == profile_key]
-    if df.empty: return []
-    grouped = (
-        df.groupby(["profile", "broker_code", "participant_type"], dropna=False)
-        .agg(
-            buy=("buy_value", "sum"),
-            sell=("sell_value", "sum"),
-            net=("net_value", "sum"),
-            freq=("frequency", "sum"),
-            days=("date", "nunique"),
-        )
-        .reset_index()
-    )
-    PROFILE_META = {
-        "smart_foreign": ("Foreign Smart Money", ""),
-        "local_institutional": ("Local Institutions", ""),
-        "market_maker": ("Market Makers", ""),
-        "bandar_gorengan": ("Speculative Operators", ""),
-        "retail": ("Retail-Dominant", ""),
-        "lainnya": ("Other Brokers", ""),
-    }
-    grouped["profile_label"] = grouped["profile"].map(lambda key: PROFILE_META.get(key, (key, ""))[0])
-    grouped["type_label"] = grouped["participant_type"].map(lambda v: {"Asing": "FOREIGN", "Lokal": "LOCAL", "Pemerintah": "GOV"}.get(str(v), str(v or "-")))
-    grouped["avg_value_tx"] = grouped.apply(lambda r: abs(float(r["net"] or 0)) / max(float(r["freq"] or 0), 1), axis=1)
-    grouped = grouped.sort_values(["profile", "net"], ascending=[True, False])
-    rows = []
-    for _, row in grouped.iterrows():
-        rows.append({
-            "profile": str(row["profile_label"]),
-            "profile_key": str(row["profile"]),
-            "broker": str(row["broker_code"]),
-            "type": str(row["type_label"]),
-            "buy": float(row["buy"]),
-            "sell": float(row["sell"]),
-            "net": float(row["net"]),
-            "freq": float(row["freq"]),
-            "days": int(row["days"]),
-            "avg_value_tx": float(row["avg_value_tx"]),
-        })
-    return rows
-
-def _broker_distribution_data_range(activity, dist_start, dist_end):
-    if activity.empty:
-        return {"buyers": [], "sellers": [], "edges": []}
-    
-    df = activity.copy()
-    # Konversi tipe data tanggal Pandas agar perbandingan akurat
-    df["date"] = pd.to_datetime(df["date"])
-    start_ts = pd.to_datetime(dist_start)
-    end_ts = pd.to_datetime(dist_end)
-    
-    dist = df[(df["date"] >= start_ts) & (df["date"] <= end_ts)].copy()
-    if dist.empty:
-        return {"buyers": [], "sellers": [], "edges": []}
-        
-    dist = (
-        dist.groupby(["broker_code", "participant_type"], dropna=False)
-        .agg(
-            buy_value=("buy_value", "sum"),
-            sell_value=("sell_value", "sum"),
-            net_value=("net_value", "sum"),
-            frequency=("frequency", "sum"),
-            buy_lot=("buy_lot", "sum"),
-            sell_lot=("sell_lot", "sum"),
-            buy_avg_price=("buy_avg_price", "mean"),
-            sell_avg_price=("sell_avg_price", "mean"),
-        )
-        .reset_index()
-    )
-    buyers = dist[dist["net_value"] > 0].copy().sort_values("net_value", ascending=False)
-    sellers = dist[dist["net_value"] < 0].copy().sort_values("net_value", ascending=True)
-
-    buyer_rows = buyers.head(8).reset_index(drop=True)
-    seller_rows = sellers.head(8).reset_index(drop=True)
-    buyer_rows["remaining"] = buyer_rows["net_value"].astype(float)
-    seller_rows["remaining"] = seller_rows["net_value"].abs().astype(float)
-    edges = []
-    seller_idx = 0
-    for buyer_i in range(len(buyer_rows)):
-        buyer_left = float(buyer_rows.loc[buyer_i, "remaining"])
-        while buyer_left > 1e-9 and seller_idx < len(seller_rows):
-            seller_left = float(seller_rows.loc[seller_idx, "remaining"])
-            if seller_left <= 1e-9:
-                seller_idx += 1
-                continue
-            matched = min(buyer_left, seller_left)
-            edges.append({
-                "buyer_code": str(buyer_rows.loc[buyer_i, "broker_code"]),
-                "buyer_type": _participant_label(buyer_rows.loc[buyer_i, "participant_type"]),
-                "seller_code": str(seller_rows.loc[seller_idx, "broker_code"]),
-                "seller_type": _participant_label(seller_rows.loc[seller_idx, "participant_type"]),
-                "matched_value": float(matched),
-            })
-            buyer_left -= matched
-            seller_rows.loc[seller_idx, "remaining"] = seller_left - matched
-            if seller_rows.loc[seller_idx, "remaining"] <= 1e-9:
-                seller_idx += 1
-        buyer_rows.loc[buyer_i, "remaining"] = buyer_left
-
-    return {
-        "buyers": [
-            {
-                "broker": str(row["broker_code"]),
-                "type": _participant_label(row["participant_type"]),
-                "buy_value": float(row["buy_value"]),
-                "sell_value": float(row["sell_value"]),
-                "net_value": float(row["net_value"]),
-                "freq": float(row["frequency"]),
-                "buy_lot": float(row["buy_lot"]) if pd.notna(row["buy_lot"]) else None,
-                "buy_avg": float(row["buy_avg_price"]) if pd.notna(row["buy_avg_price"]) else None,
-            }
-            for _, row in buyers.head(10).iterrows()
-        ],
-        "sellers": [
-            {
-                "broker": str(row["broker_code"]),
-                "type": _participant_label(row["participant_type"]),
-                "buy_value": float(row["buy_value"]),
-                "sell_value": float(row["sell_value"]),
-                "net_value": float(row["net_value"]),
-                "freq": float(row["frequency"]),
-                "sell_lot": float(row["sell_lot"]) if pd.notna(row["sell_lot"]) else None,
-                "sell_avg": float(row["sell_avg_price"]) if pd.notna(row["sell_avg_price"]) else None,
-            }
-            for _, row in sellers.head(10).iterrows()
-        ],
-        "edges": edges,
-        "dist_start": str(dist_start.date() if hasattr(dist_start, "date") else dist_start),
-        "dist_end": str(dist_end.date() if hasattr(dist_end, "date") else dist_end),
-    }
-
-
 def _sparkline_values(activity, broker_code, end_ts, days=5):
     sub = activity[(activity["broker_code"] == broker_code) & (activity["date"] <= end_ts)].sort_values("date").tail(days)
     if sub.empty: return "-----"
@@ -767,7 +440,7 @@ def ticker_detail(
         except Exception:
             analysis_ts = pd.Timestamp.now()
 
-    cache_key = f"{ticker}|{analysis_ts.date()}|{window_days}|{horizon}|v2"
+    cache_key = f"{ticker}|{analysis_ts.date()}|{window_days}|{horizon}|v3"
     cached = detail_cache.get(cache_key)
     if cached is not None:
         return cached
@@ -826,7 +499,14 @@ def ticker_detail(
     top_buyer = top_buy.iloc[0] if not top_buy.empty else None
     top_seller = top_sell.iloc[0] if not top_sell.empty else None
 
-    conviction = _conviction_score(signal_row.get("bandar_signal"), foreign_5d, scan_10d, ticker)
+    conviction = _conviction_score(
+        signal_row.get("bandar_signal"),
+        foreign_5d,
+        scan_10d,
+        ticker,
+        prices=price_df,
+        flow=broker_df,
+    )
     score_value = float(conviction["score"])
     alerts = _contradiction_alerts(signal_row.get("bandar_signal"), ret_5d, ret_10d, foreign_5d, smart_cum)
 
@@ -1176,137 +856,6 @@ def universe_tickers(mode: str):
 # Broker Flow Tab Endpoint
 # ============================================================
 
-def _broker_compare_data(activity, broker_codes, mode):
-    if activity.empty or not broker_codes:
-        return []
-    sub = activity[activity["broker_code"].isin(broker_codes)].copy()
-    if sub.empty:
-        return []
-    pivot = sub.pivot_table(index="date", columns="broker_code", values="net_value", aggfunc="sum").sort_index()
-    if mode == "Cumulative":
-        pivot = pivot.cumsum()
-    pivot = pivot / 1e9
-    rows = []
-    for idx, row in pivot.iterrows():
-        r = {"date": str(idx)}
-        for col in pivot.columns:
-            r[col] = float(row[col]) if pd.notna(row[col]) else None
-        rows.append(r)
-    return rows
-
-def _broker_distribution_data(activity, dist_start, dist_end):
-    dist = activity[(activity["date"] >= dist_start) & (activity["date"] <= dist_end)].copy()
-    if dist.empty:
-        return {"buyers": [], "sellers": [], "edges": []}
-    dist = (
-        dist.groupby(["broker_code", "participant_type"], dropna=False)
-        .agg(
-            buy_value=("buy_value", "sum"),
-            sell_value=("sell_value", "sum"),
-            net_value=("net_value", "sum"),
-            frequency=("frequency", "sum"),
-            buy_lot=("buy_lot", "sum"),
-            sell_lot=("sell_lot", "sum"),
-            buy_avg_price=("buy_avg_price", "mean"),
-            sell_avg_price=("sell_avg_price", "mean"),
-        )
-        .reset_index()
-    )
-    buyers = dist[dist["net_value"] > 0].copy().sort_values("net_value", ascending=False)
-    sellers = dist[dist["net_value"] < 0].copy().sort_values("net_value", ascending=True)
-
-    buyer_rows = buyers.head(8).reset_index(drop=True)
-    seller_rows = sellers.head(8).reset_index(drop=True)
-    buyer_rows["remaining"] = buyer_rows["net_value"].astype(float)
-    seller_rows["remaining"] = seller_rows["net_value"].abs().astype(float)
-    edges = []
-    seller_idx = 0
-    for buyer_i in range(len(buyer_rows)):
-        buyer_left = float(buyer_rows.loc[buyer_i, "remaining"])
-        while buyer_left > 1e-9 and seller_idx < len(seller_rows):
-            seller_left = float(seller_rows.loc[seller_idx, "remaining"])
-            if seller_left <= 1e-9:
-                seller_idx += 1
-                continue
-            matched = min(buyer_left, seller_left)
-            edges.append({
-                "buyer_code": str(buyer_rows.loc[buyer_i, "broker_code"]),
-                "buyer_type": _participant_label(buyer_rows.loc[buyer_i, "participant_type"]),
-                "seller_code": str(seller_rows.loc[seller_idx, "broker_code"]),
-                "seller_type": _participant_label(seller_rows.loc[seller_idx, "participant_type"]),
-                "matched_value": float(matched),
-            })
-            buyer_left -= matched
-            seller_rows.loc[seller_idx, "remaining"] = seller_left - matched
-            if seller_rows.loc[seller_idx, "remaining"] <= 1e-9:
-                seller_idx += 1
-        buyer_rows.loc[buyer_i, "remaining"] = buyer_left
-
-    return {
-        "buyers": [
-            {
-                "broker": str(row["broker_code"]),
-                "type": _participant_label(row["participant_type"]),
-                "buy_value": float(row["buy_value"]),
-                "sell_value": float(row["sell_value"]),
-                "net_value": float(row["net_value"]),
-                "freq": float(row["frequency"]),
-                "buy_lot": float(row["buy_lot"]) if pd.notna(row["buy_lot"]) else None,
-                "buy_avg": float(row["buy_avg_price"]) if pd.notna(row["buy_avg_price"]) else None,
-            }
-            for _, row in buyers.head(10).iterrows()
-        ],
-        "sellers": [
-            {
-                "broker": str(row["broker_code"]),
-                "type": _participant_label(row["participant_type"]),
-                "buy_value": float(row["buy_value"]),
-                "sell_value": float(row["sell_value"]),
-                "net_value": float(row["net_value"]),
-                "freq": float(row["frequency"]),
-                "sell_lot": float(row["sell_lot"]) if pd.notna(row["sell_lot"]) else None,
-                "sell_avg": float(row["sell_avg_price"]) if pd.notna(row["sell_avg_price"]) else None,
-            }
-            for _, row in sellers.head(10).iterrows()
-        ],
-        "edges": edges,
-        "dist_date": str(dist_end.date()),
-    }
-
-
-def _broker_summary_table(dist_data):
-    buyers = dist_data.get("buyers", [])
-    sellers = dist_data.get("sellers", [])
-    rows = []
-    max_len = max(len(buyers), len(sellers))
-    for i in range(min(max_len, 10)):
-        row = {}
-        if i < len(buyers):
-            b = buyers[i]
-            row.update({
-                "buy_broker": b["broker"],
-                "buy_type": b["type"],
-                "buy_value": b["buy_value"],
-                "buy_lot": b.get("buy_lot"),
-                "buy_avg": b.get("buy_avg"),
-            })
-        else:
-            row.update({"buy_broker": "", "buy_type": "", "buy_value": None, "buy_lot": None, "buy_avg": None})
-        if i < len(sellers):
-            s = sellers[i]
-            row.update({
-                "sell_broker": s["broker"],
-                "sell_type": s["type"],
-                "sell_value": abs(s["sell_value"]),
-                "sell_lot": s.get("sell_lot"),
-                "sell_avg": s.get("sell_avg"),
-            })
-        else:
-            row.update({"sell_broker": "", "sell_type": "", "sell_value": None, "sell_lot": None, "sell_avg": None})
-        rows.append(row)
-    return rows
-
-
 # ================= FIX UTAMA ADA DI SINI =================
 @router.get("/broker-flow/{ticker}")
 @cached(ttl_seconds=1800, prefix="bandar_brokerflow")
@@ -1557,9 +1106,15 @@ def validation_insight(
     min_events: int = 5,
     min_net_buy: float = 0.0, universe_mode: str = "watchlist"
 ):
-    from idx_bandarmology import analysis
+    from idx_bandarmology import analysis, storage
     import pandas as pd
     import numpy as np
+
+    ticker = ticker.upper().strip()
+    end_d = pd.Timestamp(analysis_date).date().isoformat() if (analysis_date and str(analysis_date).strip()) else None
+    px_df = storage.read_prices([ticker], end_date=end_d) if end_d else None
+    act_df = storage.read_broker_activity([ticker], end_date=end_d) if end_d else None
+    fl_df = storage.read_broker_flow([ticker], end_date=end_d) if end_d else None
 
     try:
         scan_df = analysis.broker_alpha_scan(
@@ -1567,7 +1122,9 @@ def validation_insight(
             horizon=horizon,
             min_events=min_events,
             min_net_value=min_net_buy * 1e9,
-            group_by=("ticker", "broker_code")
+            group_by=("ticker", "broker_code"),
+            activity=act_df,
+            price_df=px_df,
         )
         scan_rows = scan_df.to_dict("records") if not scan_df.empty else []
     except Exception:
@@ -1579,7 +1136,10 @@ def validation_insight(
             tickers=[ticker],
             horizons=(1, 3, 5, 10),
             lookback_days=window_days,
-            signals=ACC_SIGNALS
+            signals=ACC_SIGNALS,
+            price_df=px_df,
+            broker_df=fl_df,
+            end_date=end_d,
         )
 
         ribbon_chart = []
@@ -1651,12 +1211,16 @@ def validation_insight_v2(
     min_events: int = 5,
     min_net_buy: float = 0.0, universe_mode: str = "watchlist"
 ):
-    from idx_bandarmology import analysis
+    from idx_bandarmology import analysis, storage
     import pandas as pd
 
     ticker = ticker.upper().strip()
     if analysis_date and not str(analysis_date).strip():
         analysis_date = None
+    end_d = pd.Timestamp(analysis_date).date().isoformat() if analysis_date else None
+    px_df = storage.read_prices([ticker], end_date=end_d) if end_d else None
+    act_df = storage.read_broker_activity([ticker], end_date=end_d) if end_d else None
+    fl_df = storage.read_broker_flow([ticker], end_date=end_d) if end_d else None
 
     try:
         # 1. Targeted Ticker Alpha Scan (Ultra Fast ~0.2s - 0.5s)
@@ -1665,7 +1229,9 @@ def validation_insight_v2(
             horizon=horizon,
             min_events=min_events,
             min_net_value=min_net_buy * 1e9,
-            group_by=("ticker", "broker_code")
+            group_by=("ticker", "broker_code"),
+            activity=act_df,
+            price_df=px_df,
         )
         scan_rows_ticker = scan_df_ticker.to_dict("records") if not scan_df_ticker.empty else []
         scan_rows_all = scan_rows_ticker
@@ -1679,7 +1245,10 @@ def validation_insight_v2(
             tickers=[ticker],
             horizons=(1, 3, 5, 10),
             lookback_days=window_days,
-            signals=ACC_SIGNALS
+            signals=ACC_SIGNALS,
+            price_df=px_df,
+            broker_df=fl_df,
+            end_date=end_d,
         )
         
         ribbon_chart = []
@@ -1798,21 +1367,22 @@ def smart_screener(
 
     # Batch read broker flows, activities, and prices in 3 SQL queries to eliminate N*3 roundtrips
     cutoff_flow = (analysis_ts - pd.Timedelta(days=window_days + 60)).strftime("%Y-%m-%d")
+    end_date_str = analysis_ts.strftime("%Y-%m-%d")
     try:
-        all_flows = storage.read_broker_flow(target_tickers, start_date=cutoff_flow)
+        all_flows = storage.read_broker_flow(target_tickers, start_date=cutoff_flow, end_date=end_date_str)
         flow_groups = {t: sub for t, sub in all_flows.groupby("ticker")} if not all_flows.empty else {}
     except Exception:
         flow_groups = {}
 
     try:
-        all_act = storage.read_broker_activity(target_tickers, start_date=cutoff_flow)
+        all_act = storage.read_broker_activity(target_tickers, start_date=cutoff_flow, end_date=end_date_str)
         act_groups = {t: sub for t, sub in all_act.groupby("ticker")} if not all_act.empty else {}
     except Exception:
         all_act = pd.DataFrame()
         act_groups = {}
 
     try:
-        all_prices = storage.read_prices(target_tickers, start_date=cutoff_flow)
+        all_prices = storage.read_prices(target_tickers, start_date=cutoff_flow, end_date=end_date_str)
         px_groups = {t: sub for t, sub in all_prices.groupby("ticker")} if not all_prices.empty else {}
     except Exception:
         all_prices = pd.DataFrame()
@@ -1834,7 +1404,7 @@ def smart_screener(
             df_flow_full = flow_groups.get(ticker, pd.DataFrame())
             if df_flow_full.empty:
                 try:
-                    df_flow_full = storage.read_broker_flow([ticker], start_date=cutoff_flow)
+                    df_flow_full = storage.read_broker_flow([ticker], start_date=cutoff_flow, end_date=end_date_str)
                 except Exception:
                     continue
                 
@@ -1857,7 +1427,11 @@ def smart_screener(
             data_date_str = str(pd.Timestamp(raw_date).date()) if pd.notna(raw_date) else str(analysis_ts.date())
 
             t_act = act_groups.get(ticker, pd.DataFrame())
+            if not t_act.empty:
+                t_act = t_act[t_act["date"] <= analysis_ts]
             t_px = px_groups.get(ticker, pd.DataFrame())
+            if not t_px.empty:
+                t_px = t_px[t_px["date"] <= analysis_ts]
             
             try:
                 conv_data = _conviction_score(raw_signal, foreign_5d, scan_10d, ticker, prices=t_px, flow=df_flow_full)
@@ -1885,7 +1459,9 @@ def smart_screener(
                     market_val += top_s['buy_value'].sum() + top_s.get('sell_value', pd.Series([0])).sum()
                     market_lot += top_s['buy_lot'].sum() + top_s.get('sell_lot', pd.Series([0])).sum()
             
-            curr_price = (market_val / (market_lot * 100)) if market_lot > 0 else 0.0
+            px_latest = _price_at_or_before(t_px, analysis_ts) if not t_px.empty else None
+            official_close = float(px_latest["close"]) if (px_latest is not None and pd.notna(px_latest["close"])) else 0.0
+            curr_price = official_close if official_close > 0 else ((market_val / (market_lot * 100)) if market_lot > 0 else 0.0)
             total_value = float(latest_flow.get("total_value", 0.0))
             
             results.append({

@@ -21,7 +21,9 @@ def test_get_backtest_stats():
     assert "total_open" in data
     assert "win_count" in data
     assert "loss_count" in data
+    assert "expired_count" in data
     assert "win_rate" in data
+    assert "decisive_win_rate" in data
     assert "avg_win_pct" in data
     assert "avg_loss_pct" in data
     assert "avg_days_held" in data
@@ -29,8 +31,9 @@ def test_get_backtest_stats():
 
     # Logical mathematical invariants
     assert data["total_signals"] >= data["total_closed"]
-    assert data["total_closed"] == data["win_count"] + data["loss_count"]
+    assert data["total_closed"] == data["win_count"] + data["loss_count"] + data["expired_count"]
     assert 0.0 <= data["win_rate"] <= 100.0
+    assert 0.0 <= data["decisive_win_rate"] <= 100.0
     if data["win_count"] > 0:
         assert data["avg_win_pct"] > 0
 

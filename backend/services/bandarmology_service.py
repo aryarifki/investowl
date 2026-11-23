@@ -48,7 +48,10 @@ def clean_detail(obj: Any) -> Any:
     if isinstance(obj, list):
         return [clean_detail(v) for v in obj]
     if hasattr(obj, "item"):
-        return obj.item()
+        val = obj.item()
+        if isinstance(val, float) and (math.isnan(val) or math.isinf(val)):
+            return None
+        return val
     if isinstance(obj, float) and (pd.isna(obj) or np.isinf(obj)):
         return None
     return obj
@@ -150,24 +153,24 @@ def label_component(signal: Any) -> float:
 
 def p_value_component(p_value: Any) -> float:
     if p_value is None or pd.isna(p_value):
-        return 50
-    if p_value <= 0.01:
-        return 100
-    if p_value <= 0.05:
-        return 80
-    if p_value <= 0.10:
-        return 55
-    return 20
+        return 25.0
+    p = float(p_value)
+    if p <= 0.01:
+        return 100.0
+    if p <= 0.05:
+        return 80.0
+    if p <= 0.10:
+        return 55.0
+    if p <= 0.25:
+        return 35.0
+    return 25.0
 
 
-def foreign_component(value: Any) -> float:
+def foreign_component(value: Any, scale: float = 25_000_000_000.0) -> float:
     if value is None or pd.isna(value):
-        return 50
-    if value > 0:
-        return 100
-    if value < 0:
-        return 0
-    return 50
+        return 50.0
+    denom = max(float(scale or 25_000_000_000.0), 1_000_000_000.0)
+    return round(50.0 + 50.0 * math.tanh(float(value) / denom), 2)
 
 
 def broker_win_component(scan_df: pd.DataFrame, ticker: str) -> tuple[float, str]:
@@ -202,7 +205,12 @@ def conviction_score(
     p_value = None if not causality else float(causality.get("min_p_value", np.nan))
     p_score = p_value_component(p_value)
     s_score = label_component(signal)
-    f_score = foreign_component(foreign_5d)
+    scale = 25_000_000_000.0
+    if isinstance(flow, pd.DataFrame) and not flow.empty and "total_value" in flow.columns:
+        tot_5d = float(flow.sort_values("date").tail(5)["total_value"].fillna(0).sum())
+        if tot_5d > 0:
+            scale = max(tot_5d * 0.15, 1_000_000_000.0)
+    f_score = foreign_component(foreign_5d, scale=scale)
     w_score, w_note = broker_win_component(scan_df, ticker)
     score = (p_score * 0.30) + (s_score * 0.30) + (f_score * 0.20) + (w_score * 0.20)
     return {
@@ -376,6 +384,11 @@ def broker_distribution_data_range(
     if dist.empty:
         return {"buyers": [], "sellers": [], "edges": []}
 
+    dist["vwap_buy_val"] = np.where(dist["buy_lot"].fillna(0) > 0, dist["buy_value"].fillna(0), 0.0)
+    dist["vwap_buy_lot"] = np.where(dist["buy_lot"].fillna(0) > 0, dist["buy_lot"].fillna(0), 0.0)
+    dist["vwap_sell_val"] = np.where(dist["sell_lot"].fillna(0) > 0, dist["sell_value"].fillna(0), 0.0)
+    dist["vwap_sell_lot"] = np.where(dist["sell_lot"].fillna(0) > 0, dist["sell_lot"].fillna(0), 0.0)
+
     dist = (
         dist.groupby(["broker_code", "participant_type"], dropna=False)
         .agg(
@@ -385,10 +398,24 @@ def broker_distribution_data_range(
             frequency=("frequency", "sum"),
             buy_lot=("buy_lot", "sum"),
             sell_lot=("sell_lot", "sum"),
-            buy_avg_price=("buy_avg_price", "mean"),
-            sell_avg_price=("sell_avg_price", "mean"),
+            vwap_buy_val=("vwap_buy_val", "sum"),
+            vwap_buy_lot=("vwap_buy_lot", "sum"),
+            vwap_sell_val=("vwap_sell_val", "sum"),
+            vwap_sell_lot=("vwap_sell_lot", "sum"),
+            buy_avg_price=("buy_avg_price", lambda s: float(s[s > 0].mean()) if (s > 0).any() else np.nan),
+            sell_avg_price=("sell_avg_price", lambda s: float(s[s > 0].mean()) if (s > 0).any() else np.nan),
         )
         .reset_index()
+    )
+    dist["buy_avg_vwap"] = np.where(
+        dist["vwap_buy_lot"] > 0,
+        dist["vwap_buy_val"] / (dist["vwap_buy_lot"] * 100.0),
+        dist["buy_avg_price"],
+    )
+    dist["sell_avg_vwap"] = np.where(
+        dist["vwap_sell_lot"] > 0,
+        dist["vwap_sell_val"] / (dist["vwap_sell_lot"] * 100.0),
+        dist["sell_avg_price"],
     )
     buyers = dist[dist["net_value"] > 0].copy().sort_values("net_value", ascending=False)
     sellers = dist[dist["net_value"] < 0].copy().sort_values("net_value", ascending=True)
@@ -430,7 +457,7 @@ def broker_distribution_data_range(
                 "net_value": float(row["net_value"]),
                 "freq": float(row["frequency"]),
                 "buy_lot": float(row["buy_lot"]) if pd.notna(row["buy_lot"]) else None,
-                "buy_avg": float(row["buy_avg_price"]) if pd.notna(row["buy_avg_price"]) else None,
+                "buy_avg": float(row["buy_avg_vwap"]) if pd.notna(row["buy_avg_vwap"]) else None,
             }
             for _, row in buyers.head(10).iterrows()
         ],
@@ -443,7 +470,7 @@ def broker_distribution_data_range(
                 "net_value": float(row["net_value"]),
                 "freq": float(row["frequency"]),
                 "sell_lot": float(row["sell_lot"]) if pd.notna(row["sell_lot"]) else None,
-                "sell_avg": float(row["sell_avg_price"]) if pd.notna(row["sell_avg_price"]) else None,
+                "sell_avg": float(row["sell_avg_vwap"]) if pd.notna(row["sell_avg_vwap"]) else None,
             }
             for _, row in sellers.head(10).iterrows()
         ],
@@ -452,6 +479,7 @@ def broker_distribution_data_range(
     if hasattr(start_ts, "date") and hasattr(end_ts, "date"):
         result["dist_start"] = str(start_ts.date())
         result["dist_end"] = str(end_ts.date())
+        result["dist_date"] = str(end_ts.date())
     return result
 
 
@@ -478,7 +506,7 @@ def broker_summary_table(dist_data: dict) -> list[dict]:
             row.update({
                 "sell_broker": s["broker"],
                 "sell_type": s["type"],
-                "sell_value": s["sell_value"],
+                "sell_value": abs(s["sell_value"]),
                 "sell_lot": s.get("sell_lot"),
                 "sell_avg": s.get("sell_avg"),
             })
@@ -500,13 +528,16 @@ def broker_compare_data(
     piv = (
         sub.groupby(["date", "broker_code"])["net_value"]
         .sum()
-        .unstack(fill_value=0)
+        .unstack(fill_value=0.0)
         .sort_index()
+        .fillna(0.0)
     )
-    cum = piv.cumsum()
+    if str(flow_mode or "").strip().lower() == "cumulative":
+        piv = piv.cumsum()
+    piv = piv / 1e9
 
     result = []
-    for dt, row in cum.iterrows():
+    for dt, row in piv.iterrows():
         item = {"date": str(pd.Timestamp(dt).date())}
         for code in selected_codes:
             item[code] = float(row.get(code, 0.0))

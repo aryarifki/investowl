@@ -85,6 +85,8 @@ def get_daily_signals(
         if prob is None and label in ("WIN", "HOLD", "LOSS"):
             label = "N/A"
 
+        _p5 = features.get("persistence_5d")
+        persistence_5d = float(_p5) if _p5 is not None else 0.5
         signals.append({
             "ticker": r.ticker,
             "date": str(r.date),
@@ -102,7 +104,7 @@ def get_daily_signals(
             "wyckoff_name": features.get("wyckoff_name", ""),
             "smart_money_notes": features.get("smart_money_notes", ""),
             "sector_notes": features.get("sector_notes", ""),
-            "persistence_5d": float(features.get("persistence_5d", 0.5)),
+            "persistence_5d": persistence_5d,
             "rr_ratio": float(features.get("rr_ratio")) if features.get("rr_ratio") is not None else None,
             "gate_notes": r.gate_notes if r.gate_notes else ""
         })
@@ -121,15 +123,16 @@ def get_backtest_stats(db: Session = Depends(get_db)):
     q = text("""
         SELECT 
             COUNT(*) as total_signals,
-            COUNT(CASE WHEN status IN ('WIN', 'LOSS') THEN 1 END) as total_closed,
+            COUNT(CASE WHEN status IN ('WIN', 'LOSS', 'EXPIRED') THEN 1 END) as total_closed,
             COUNT(CASE WHEN status = 'OPEN' THEN 1 END) as total_open,
             COUNT(CASE WHEN status = 'WIN' THEN 1 END) as win_count,
             COUNT(CASE WHEN status = 'LOSS' THEN 1 END) as loss_count,
-            COALESCE(AVG(CASE WHEN status = 'WIN' THEN ((exit_price - entry_price) / entry_price) * 100.0 END), 0.0) as avg_win_pct,
-            COALESCE(AVG(CASE WHEN status = 'LOSS' THEN ((exit_price - entry_price) / entry_price) * 100.0 END), 0.0) as avg_loss_pct,
-            COALESCE(AVG(CASE WHEN status IN ('WIN', 'LOSS') THEN days_held END), 0.0) as avg_days_held,
-            COALESCE(SUM(CASE WHEN status = 'WIN' THEN (exit_price - entry_price) / entry_price END), 0.0) as sum_win_gain,
-            COALESCE(SUM(CASE WHEN status = 'LOSS' THEN ABS((exit_price - entry_price) / entry_price) END), 0.0) as sum_loss_drawdown,
+            COUNT(CASE WHEN status = 'EXPIRED' THEN 1 END) as expired_count,
+            COALESCE(AVG(CASE WHEN status = 'WIN' AND entry_price > 0 THEN ((exit_price - entry_price) / NULLIF(entry_price, 0)) * 100.0 END), 0.0) as avg_win_pct,
+            COALESCE(AVG(CASE WHEN status = 'LOSS' AND entry_price > 0 THEN ((exit_price - entry_price) / NULLIF(entry_price, 0)) * 100.0 END), 0.0) as avg_loss_pct,
+            COALESCE(AVG(CASE WHEN status IN ('WIN', 'LOSS', 'EXPIRED') THEN days_held END), 0.0) as avg_days_held,
+            COALESCE(SUM(CASE WHEN status = 'WIN' AND entry_price > 0 THEN (exit_price - entry_price) / NULLIF(entry_price, 0) END), 0.0) as sum_win_gain,
+            COALESCE(SUM(CASE WHEN status = 'LOSS' AND entry_price > 0 THEN ABS((exit_price - entry_price) / NULLIF(entry_price, 0)) END), 0.0) as sum_loss_drawdown,
             MAX(exit_date) as latest_exit_date,
             MAX(signal_date) as latest_signal_date
         FROM signals
@@ -142,7 +145,9 @@ def get_backtest_stats(db: Session = Depends(get_db)):
             "total_open": 0,
             "win_count": 0,
             "loss_count": 0,
+            "expired_count": 0,
             "win_rate": 0.0,
+            "decisive_win_rate": 0.0,
             "avg_win_pct": 0.0,
             "avg_loss_pct": 0.0,
             "avg_days_held": 0.0,
@@ -155,7 +160,10 @@ def get_backtest_stats(db: Session = Depends(get_db)):
     total_open = row.total_open or 0
     win_count = row.win_count or 0
     loss_count = row.loss_count or 0
+    expired_count = row.expired_count or 0
+    decisive_closed = win_count + loss_count
     win_rate = round((win_count / total_closed) * 100.0, 2) if total_closed > 0 else 0.0
+    decisive_win_rate = round((win_count / decisive_closed) * 100.0, 2) if decisive_closed > 0 else 0.0
     avg_win_pct = round(float(row.avg_win_pct), 2)
     avg_loss_pct = round(float(row.avg_loss_pct), 2)
     avg_days_held = round(float(row.avg_days_held), 1)
@@ -172,7 +180,9 @@ def get_backtest_stats(db: Session = Depends(get_db)):
         "total_open": total_open,
         "win_count": win_count,
         "loss_count": loss_count,
+        "expired_count": expired_count,
         "win_rate": win_rate,
+        "decisive_win_rate": decisive_win_rate,
         "avg_win_pct": avg_win_pct,
         "avg_loss_pct": avg_loss_pct,
         "avg_days_held": avg_days_held,
@@ -493,10 +503,11 @@ def get_confluence_screener(
 
         analysis_ts = pd.Timestamp(analysis_date) if analysis_date else pd.Timestamp.today()
         cutoff_date = (analysis_ts - pd.Timedelta(days=window_days + 30)).strftime("%Y-%m-%d")
+        end_date_str = analysis_ts.strftime("%Y-%m-%d")
 
-        flow_df = storage.read_broker_flow(ticker_list, start_date=cutoff_date)
-        act_df = storage.read_broker_activity(ticker_list, start_date=cutoff_date)
-        px_df = storage.read_prices(ticker_list, start_date=cutoff_date)
+        flow_df = storage.read_broker_flow(ticker_list, start_date=cutoff_date, end_date=end_date_str)
+        act_df = storage.read_broker_activity(ticker_list, start_date=cutoff_date, end_date=end_date_str)
+        px_df = storage.read_prices(ticker_list, start_date=cutoff_date, end_date=end_date_str)
 
         try:
             scan_10d = analysis.broker_alpha_scan(
@@ -557,6 +568,7 @@ def get_confluence_screener(
             sig = str(raw_sig).replace("_", " ").title() if pd.notna(raw_sig) else "Neutral"
 
             curr_px = 0.0
+            t_px_filtered = pd.DataFrame()
             if not t_px.empty:
                 t_px_filtered = t_px[t_px["date"] <= analysis_ts].sort_values("date")
                 if not t_px_filtered.empty and pd.notna(t_px_filtered.iloc[-1]["close"]):
@@ -565,7 +577,7 @@ def get_confluence_screener(
             foreign_5d = float(t_flow.tail(5)["foreign_net_broker"].fillna(0).sum())
 
             try:
-                conv = _conviction_score(raw_sig, foreign_5d, scan_10d, t, prices=t_px, flow=t_flow)
+                conv = _conviction_score(raw_sig, foreign_5d, scan_10d, t, prices=t_px_filtered, flow=t_flow)
                 conv_score = float(conv.get("score", 50.0))
             except Exception:
                 conv_score = 50.0
@@ -609,19 +621,26 @@ def get_confluence_screener(
             group_name = m.group_name if m and m.group_name else "-"
             free_float = round(float(m.free_float_pct), 1) if m and m.free_float_pct is not None else 0.0
             fn_series = t_flow.tail(20)["foreign_net_broker"].fillna(0).astype(float).to_numpy()
+            latest_fn = float(fn_series[-1]) if len(fn_series) > 0 else 0.0
             if len(fn_series) >= 5 and float(np.std(fn_series)) > 0:
-                foreign_z = float((fn_series[-1] - float(np.mean(fn_series))) / float(np.std(fn_series)))
+                foreign_z = float((latest_fn - float(np.mean(fn_series))) / float(np.std(fn_series)))
             else:
                 foreign_z = 0.0
 
-            if foreign_z > 1.0:
-                foreign_hmm = "Strong Accumulation"
-            elif foreign_z > 0.3:
-                foreign_hmm = "Accumulation"
-            elif foreign_z < -1.0:
-                foreign_hmm = "Strong Distribution"
-            elif foreign_z < -0.3:
-                foreign_hmm = "Distribution"
+            if latest_fn > 0:
+                if foreign_z > 1.0:
+                    foreign_hmm = "Strong Accumulation"
+                elif foreign_z >= -0.3:
+                    foreign_hmm = "Accumulation"
+                else:
+                    foreign_hmm = "Slowing Accumulation"
+            elif latest_fn < 0:
+                if foreign_z < -1.0:
+                    foreign_hmm = "Strong Distribution"
+                elif foreign_z <= 0.3:
+                    foreign_hmm = "Distribution"
+                else:
+                    foreign_hmm = "Slowing Distribution"
             else:
                 foreign_hmm = "Neutral / Transition"
 
