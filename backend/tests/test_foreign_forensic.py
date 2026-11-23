@@ -94,3 +94,19 @@ def test_foreign_forensic_20d_and_invalid_ticker():
 
     bad = client.get("/api/foreign-flow/XXXXINVALID")
     assert bad.status_code == 404
+
+
+def test_foreign_forensic_goto_t5_billions_and_ksei_gt1_fallback():
+    from core.cache import invalidate_cache
+
+    invalidate_cache("ff_forensic_v4:GOTO*")
+    resp = client.get("/api/foreign-flow/GOTO?lookback_days=20")
+    assert resp.status_code == 200
+    data = resp.json()
+    ksei = data["ksei_reality"]
+    assert ksei["latest_period"] == "2026-10-30"
+    assert ksei["pct_asing_gt1"] > 0.0
+    for tx in ksei["t5_recent"]:
+        if tx["price"] > 0 and tx["change_lot"] != 0 and tx["value_m"] > 0:
+            expected_m = abs(tx["change_lot"]) * 100.0 * tx["price"] / 1e9
+            assert abs(tx["value_m"] - expected_m) <= max(0.05, expected_m * 0.02)

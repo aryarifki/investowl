@@ -698,15 +698,26 @@ CREATE INDEX IF NOT EXISTS idx_ksei_statis_ticker ON {SCHEMA}.ksei_statis_items 
 -- 15. View: Normalized KSEI Composition (Local, Foreign, Retail, Institution)
 DROP VIEW IF EXISTS {SCHEMA}.v_composition_ksei_normalized;
 CREATE OR REPLACE VIEW {SCHEMA}.v_composition_ksei_normalized AS
-WITH for_named AS (
+WITH period_holder_date AS (
+    SELECT
+        kp.period_date,
+        (
+            SELECT MAX(hp.report_date)
+            FROM (SELECT DISTINCT report_date FROM {SCHEMA}.holders) hp
+            WHERE hp.report_date <= kp.period_date
+        ) AS effective_holder_date
+    FROM (SELECT DISTINCT period_date FROM {SCHEMA}.ksei_balancepos_items) kp
+),
+for_named AS (
     SELECT 
-        h.ticker,
-        h.report_date,
+        k.ticker,
+        k.period_date,
         SUM(h.pct) AS raw_for_total_pct,
         ROUND((SUM(h.scripless) * 100.0 / NULLIF(k.total_scriptless, 0)), 4) AS named_for_gt1_pct
-    FROM {SCHEMA}.holders h
-    JOIN {SCHEMA}.ksei_balancepos_items k 
-      ON k.ticker = h.ticker AND k.period_date = h.report_date
+    FROM {SCHEMA}.ksei_balancepos_items k
+    JOIN period_holder_date phd ON phd.period_date = k.period_date
+    JOIN {SCHEMA}.holders h 
+      ON h.ticker = k.ticker AND h.report_date = phd.effective_holder_date
     WHERE 
         UPPER(TRIM(COALESCE(h.location, ''))) = 'A'
         OR (
@@ -716,17 +727,18 @@ WITH for_named AS (
                 OR h.classification ILIKE '%FOREIGN%'
             )
         )
-    GROUP BY h.ticker, h.report_date, k.total_scriptless
+    GROUP BY k.ticker, k.period_date, k.total_scriptless
 ),
 ind_named AS (
     SELECT 
-        h.ticker,
-        h.report_date,
+        k.ticker,
+        k.period_date,
         SUM(h.pct) AS raw_ind_total_pct,
         ROUND((SUM(h.scripless) * 100.0 / NULLIF(k.total_scriptless, 0)), 4) AS named_ind_gt1_pct
-    FROM {SCHEMA}.holders h
-    JOIN {SCHEMA}.ksei_balancepos_items k 
-      ON k.ticker = h.ticker AND k.period_date = h.report_date
+    FROM {SCHEMA}.ksei_balancepos_items k
+    JOIN period_holder_date phd ON phd.period_date = k.period_date
+    JOIN {SCHEMA}.holders h 
+      ON h.ticker = k.ticker AND h.report_date = phd.effective_holder_date
     WHERE 
         NOT (
             UPPER(TRIM(COALESCE(h.location, ''))) = 'A'
@@ -742,7 +754,7 @@ ind_named AS (
             h.classification IN ('Individual', 'Perorangan')
             OR h.investor_type = 'ID'
         )
-    GROUP BY h.ticker, h.report_date, k.total_scriptless
+    GROUP BY k.ticker, k.period_date, k.total_scriptless
 )
 SELECT
     k.period_date,
@@ -798,9 +810,9 @@ SELECT
     ) AS is_valid
 FROM {SCHEMA}.ksei_balancepos_items k
 LEFT JOIN ind_named i 
-  ON i.ticker = k.ticker AND i.report_date = k.period_date
+  ON i.ticker = k.ticker AND i.period_date = k.period_date
 LEFT JOIN for_named fn 
-  ON fn.ticker = k.ticker AND fn.report_date = k.period_date;
+  ON fn.ticker = k.ticker AND fn.period_date = k.period_date;
 
 -- 16. View: T5 Transactions (Compatible with Majorholder Movements)
 CREATE OR REPLACE VIEW {SCHEMA}.v_t5_transactions AS
@@ -811,7 +823,7 @@ SELECT
     broker_code AS broker,
     action_type AS action,
     ROUND(change_shares / 100.0) AS change_lot,
-    ROUND(value / 1000000.0, 4) AS value_m,
+    ROUND(value / 1000000000.0, 4) AS value_m,
     price,
     change_pct
 FROM {SCHEMA}.majorholder_movements
