@@ -594,7 +594,7 @@ def get_foreign_flow_analytics(
             detail=f"Emiten '{ticker}' belum memiliki data transaksi asing di database.",
         )
 
-    cache_key = f"ff_forensic_v4:{ticker}:{lookback_days}:{latest_date}"
+    cache_key = f"ff_forensic_v5:{ticker}:{lookback_days}:{latest_date}"
 
     # ── Tier 1: Cek Cache Redis L1 ───────────────────────────────────────────
     if redis_client:

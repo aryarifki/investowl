@@ -123,23 +123,25 @@ def compute_broker_heatmap(micro_rows: list, top_n: int = 15):
     
     # Pivot (Long to Wide) dan isi kosong dengan 0
     pivot = df_top.pivot_table(index="date", columns="broker_code", values="net_value", fill_value=0)
+    pivot = pivot.fillna(0.0)
     
     # --- Vektorisasi Z-Score C-Level ---
     means = pivot.mean()
-    stds = pivot.std()
+    stds = pivot.std().fillna(0.0)
     
     # Hindari pembagian nol
     safe_stds = stds.replace(0, 1) 
     
     # Kalkulasi matriks serentak
-    pivot = (pivot - means) / safe_stds
+    z_scores = (pivot - means) / safe_stds
     
-    # Kembalikan broker stagnan (std=0) menjadi murni 0.0
-    pivot.loc[:, stds == 0] = 0.0
+    # Kembalikan broker stagnan (std=0) menjadi murni 0.0 dan pastikan bebas NaN/Inf
+    z_scores.loc[:, stds == 0] = 0.0
+    z_scores = z_scores.replace([np.inf, -np.inf], 0.0).fillna(0.0)
     # -----------------------------------
             
     # Clip (Winsorize batas ekstrem) ke [-1, 1] agar warna matriks seimbang
-    pivot = pivot.clip(lower=-1, upper=1)
+    pivot = z_scores.clip(lower=-1, upper=1)
     
     # Format khusus untuk ECharts Heatmap: [[x_idx, y_idx, value], ...]
     x_dates = [str(d) for d in pivot.index]

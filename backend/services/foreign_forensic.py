@@ -53,15 +53,27 @@ def _compute_pearson(x_vals: list[float], y_vals: list[float]) -> float:
 
 
 def _classify_counterparty(participant_type: str, tax_category: str | None) -> str:
-    if participant_type == "Asing":
-        return "foreign"
     cat = (tax_category or "").strip().lower()
     if cat in ("retail", "semi_ritel"):
         return "retail"
+    if participant_type == "Asing":
+        return "foreign"
     return "local_inst"
 
 
-def _evaluate_divergence(price_change_pct: float, net_flow_window: float) -> tuple[str, str, str, str]:
+def _evaluate_divergence(
+    price_change_pct: float,
+    net_flow_window: float,
+    total_turnover_window: float = 0.0,
+) -> tuple[str, str, str, str]:
+    deadband = max(50_000_000.0, 0.005 * max(0.0, float(total_turnover_window or 0.0)))
+    if abs(net_flow_window) < deadband:
+        return (
+            "NEUTRAL",
+            "Netral / Konsolidasi",
+            "neutral",
+            "Arus modal asing relatif kecil dan berada di bawah ambang materialitas sepanjang window.",
+        )
     if net_flow_window > 0:
         if price_change_pct <= 2.0:
             return (
@@ -101,6 +113,10 @@ def _evaluate_divergence(price_change_pct: float, net_flow_window: float) -> tup
 def _evaluate_counterparty_verdict(
     foreign_total: float, local_inst_total: float, retail_total: float
 ) -> tuple[str, str]:
+    if foreign_total > 0 and local_inst_total > 0 and retail_total < 0:
+        return "Big Money Kompak Akumulasi ← Ritel", "positive"
+    if foreign_total < 0 and local_inst_total < 0 and retail_total > 0:
+        return "Big Money Kompak Keluar → Ritel", "negative"
     if foreign_total > 0 and retail_total < 0 and abs(retail_total) >= abs(local_inst_total):
         return "Asing Akumulasi ← Ritel Melepas", "positive"
     if foreign_total > 0 and local_inst_total < 0:
@@ -109,10 +125,6 @@ def _evaluate_counterparty_verdict(
         return "Asing Distribusi → Ritel Menampung", "negative"
     if foreign_total < 0 and local_inst_total > 0:
         return "Asing Distribusi → Institusi Lokal Menyerap", "warning"
-    if foreign_total > 0 and local_inst_total > 0 and retail_total < 0:
-        return "Big Money Kompak Akumulasi ← Ritel", "positive"
-    if foreign_total < 0 and local_inst_total < 0 and retail_total > 0:
-        return "Big Money Kompak Keluar → Ritel", "negative"
     return "Tarik-Ulur Asing vs Institusi Lokal", "neutral"
 
 
@@ -159,7 +171,7 @@ def compute_foreign_forensic(
     # 2. Macro daily series (broker_flow JOIN prices)
     rows_macro = db.execute(
         text("""
-            SELECT bf.date, bf.foreign_net_broker, bf.total_value, p.close
+            SELECT bf.date, bf.foreign_net_broker, bf.total_value, p.close, p.value AS price_value
             FROM public.broker_flow bf
             LEFT JOIN public.prices p ON bf.ticker = p.ticker AND bf.date = p.date
             WHERE bf.ticker = :ticker
@@ -179,6 +191,7 @@ def compute_foreign_forensic(
     dates: list[str] = [str(d) for d in raw_dates]
     foreign_net: list[float] = [_finite(r.foreign_net_broker) for r in rows_sorted]
     total_values: list[float] = [_finite(r.total_value) for r in rows_sorted]
+    price_values: list[float] = [_finite(getattr(r, "price_value", None)) for r in rows_sorted]
 
     closes: list[float] = []
     last_close = 0.0
@@ -187,6 +200,9 @@ def compute_foreign_forensic(
         if c > 0:
             last_close = c
         closes.append(last_close)
+    first_pos_close = next((c for c in closes if c > 0), 0.0)
+    if first_pos_close > 0:
+        closes = [first_pos_close if c <= 0 else c for c in closes]
 
     start_date = raw_dates[0]
     end_date = raw_dates[-1]
@@ -242,10 +258,11 @@ def compute_foreign_forensic(
         if d_str in cp_daily:
             cp_daily[d_str][cp_bucket] += net_val
 
-        if ptype == "Asing":
+        if cp_bucket == "foreign":
             if d_str in foreign_daily_buy_val:
-                foreign_daily_buy_val[d_str] += buy_val
-                foreign_daily_buy_lot[d_str] += buy_lot
+                if buy_lot > 0 and buy_val > 0:
+                    foreign_daily_buy_val[d_str] += buy_val
+                    foreign_daily_buy_lot[d_str] += buy_lot
                 foreign_daily_turnover[d_str] += buy_val + sell_val
 
             micro_rows_asing.append(
@@ -263,6 +280,10 @@ def compute_foreign_forensic(
                     "sell_value": 0.0,
                     "buy_lot": 0.0,
                     "sell_lot": 0.0,
+                    "vwap_buy_value": 0.0,
+                    "vwap_buy_lot": 0.0,
+                    "vwap_sell_value": 0.0,
+                    "vwap_sell_lot": 0.0,
                     "dates": set(),
                 }
                 foreign_broker_agg[code] = agg
@@ -272,6 +293,12 @@ def compute_foreign_forensic(
             agg["sell_value"] += sell_val
             agg["buy_lot"] += buy_lot
             agg["sell_lot"] += sell_lot
+            if buy_lot > 0 and buy_val > 0:
+                agg["vwap_buy_value"] += buy_val
+                agg["vwap_buy_lot"] += buy_lot
+            if sell_lot > 0 and sell_val > 0:
+                agg["vwap_sell_value"] += sell_val
+                agg["vwap_sell_lot"] += sell_lot
             agg["dates"].add(d_str)
 
     # ── MODUL 1: Foreign Cost Basis & Inventory Tracker ──────────────────────
@@ -284,6 +311,10 @@ def compute_foreign_forensic(
     total_buy_lot = 0.0
     total_sell_val = 0.0
     total_sell_lot = 0.0
+    total_vwap_buy_val = 0.0
+    total_vwap_buy_lot = 0.0
+    total_vwap_sell_val = 0.0
+    total_vwap_sell_lot = 0.0
 
     for d_str, fnet in zip(dates, foreign_net):
         run_net += fnet
@@ -303,23 +334,28 @@ def compute_foreign_forensic(
         total_buy_lot += agg["buy_lot"]
         total_sell_val += agg["sell_value"]
         total_sell_lot += agg["sell_lot"]
+        total_vwap_buy_val += agg["vwap_buy_value"]
+        total_vwap_buy_lot += agg["vwap_buy_lot"]
+        total_vwap_sell_val += agg["vwap_sell_value"]
+        total_vwap_sell_lot += agg["vwap_sell_lot"]
 
     avg_buy_price = (
-        round(total_buy_val / (total_buy_lot * 100.0), 2)
-        if total_buy_lot > 0 and total_buy_val > 0
+        round(total_vwap_buy_val / (total_vwap_buy_lot * 100.0), 2)
+        if total_vwap_buy_lot > 0 and total_vwap_buy_val > 0
         else 0.0
     )
     avg_sell_price = (
-        round(total_sell_val / (total_sell_lot * 100.0), 2)
-        if total_sell_lot > 0 and total_sell_val > 0
+        round(total_vwap_sell_val / (total_vwap_sell_lot * 100.0), 2)
+        if total_vwap_sell_lot > 0 and total_vwap_sell_val > 0
         else 0.0
     )
-    floating_pnl_pct = (
+    price_vs_vwap_pct = (
         round(((latest_close - avg_buy_price) / avg_buy_price) * 100.0, 2)
         if avg_buy_price > 0 and latest_close > 0
         else 0.0
     )
     total_net_value = sum(foreign_net)
+    floating_pnl_pct: float | None = price_vs_vwap_pct if total_net_value > 0 else None
     total_net_lot = round((total_buy_lot - total_sell_lot), 2)
     peak_cum_net = max([0.0] + cum_foreign_net)
     if peak_cum_net > 0:
@@ -329,27 +365,32 @@ def compute_foreign_forensic(
 
     if total_net_value < 0:
         position_status = "Distribusi / Net Sell"
-    elif floating_pnl_pct >= 0:
+    elif total_net_value == 0:
+        position_status = "Netral / Seimbang"
+    elif price_vs_vwap_pct >= 0:
         position_status = "Floating Profit"
     else:
         position_status = "Underwater (Rugi)"
 
     def _format_broker_entry(item: dict[str, Any]) -> dict[str, Any]:
         b_avg = (
-            round(item["buy_value"] / (item["buy_lot"] * 100.0), 2)
-            if item["buy_lot"] > 0 and item["buy_value"] > 0
+            round(item["vwap_buy_value"] / (item["vwap_buy_lot"] * 100.0), 2)
+            if item["vwap_buy_lot"] > 0 and item["vwap_buy_value"] > 0
             else 0.0
         )
         s_avg = (
-            round(item["sell_value"] / (item["sell_lot"] * 100.0), 2)
-            if item["sell_lot"] > 0 and item["sell_value"] > 0
+            round(item["vwap_sell_value"] / (item["vwap_sell_lot"] * 100.0), 2)
+            if item["vwap_sell_lot"] > 0 and item["vwap_sell_value"] > 0
             else 0.0
         )
-        pnl = (
-            round(((latest_close - b_avg) / b_avg) * 100.0, 2)
-            if b_avg > 0 and latest_close > 0
-            else 0.0
-        )
+        if item["net_value"] > 0:
+            pnl: float | None = (
+                round(((latest_close - b_avg) / b_avg) * 100.0, 2)
+                if b_avg > 0 and latest_close > 0
+                else 0.0
+            )
+        else:
+            pnl = None
         return {
             "broker_code": item["broker_code"],
             "broker_name": item["broker_name"],
@@ -384,6 +425,7 @@ def compute_foreign_forensic(
         "avg_buy_price": avg_buy_price,
         "avg_sell_price": avg_sell_price,
         "floating_pnl_pct": floating_pnl_pct,
+        "price_vs_vwap_pct": price_vs_vwap_pct,
         "total_net_value": round(total_net_value, 2),
         "total_net_lot": total_net_lot,
         "peak_cum_net_value": round(peak_cum_net, 2),
@@ -434,17 +476,22 @@ def compute_foreign_forensic(
         pass
 
     participation_series: list[float] = []
-    for d_str, tv in zip(dates, total_values):
+    for d_str, tv, pv in zip(dates, total_values, price_values):
         if d_str in te_part_map:
             participation_series.append(te_part_map[d_str])
-        elif tv > 0:
-            est_part = min(100.0, (foreign_daily_turnover[d_str] / (2.0 * tv)) * 100.0)
-            participation_series.append(round(est_part, 2))
         else:
-            participation_series.append(0.0)
+            px_val = pv if pv > 0 else tv
+            if px_val > 0:
+                est_part = min(100.0, (foreign_daily_turnover[d_str] / (2.0 * px_val)) * 100.0)
+                participation_series.append(round(est_part, 2))
+            else:
+                participation_series.append(0.0)
 
-    non_zero_part = [p for p in participation_series if p > 0]
-    avg_participation_pct = round(sum(non_zero_part) / len(non_zero_part), 2) if non_zero_part else 0.0
+    avg_participation_pct = (
+        round(sum(participation_series) / len(participation_series), 2)
+        if participation_series
+        else 0.0
+    )
 
     if not fp_badge:
         if avg_participation_pct >= 30.0:
@@ -454,7 +501,16 @@ def compute_foreign_forensic(
         else:
             fp_badge = "LFP"
 
-    foreign_price_corr = _compute_pearson(cum_foreign_net, closes)
+    ret_pairs_x: list[float] = []
+    ret_pairs_y: list[float] = []
+    for idx in range(1, len(closes)):
+        if closes[idx - 1] > 0 and closes[idx] > 0:
+            daily_ret = (closes[idx] - closes[idx - 1]) / closes[idx - 1]
+            denom = price_values[idx] if price_values[idx] > 0 else total_values[idx]
+            flow_norm = (foreign_net[idx] / denom) if denom > 0 else foreign_net[idx]
+            ret_pairs_x.append(flow_norm)
+            ret_pairs_y.append(daily_ret)
+    foreign_price_corr = max(-1.0, min(1.0, _compute_pearson(ret_pairs_x, ret_pairs_y)))
     price_change_pct = (
         round(((closes[-1] - closes[0]) / closes[0]) * 100.0, 2)
         if closes and closes[0] > 0
@@ -475,15 +531,21 @@ def compute_foreign_forensic(
             break
 
     abs_sum = sum(abs(x) for x in foreign_net)
+    max_single_day_abs = max((abs(x) for x in foreign_net), default=0.0)
     max_single_day_share = (
-        round((max(abs(x) for x in foreign_net) / abs_sum) * 100.0, 1)
+        round((max_single_day_abs / abs_sum) * 100.0, 1)
         if abs_sum > 0
         else 0.0
     )
-    crossing_warning = bool(max_single_day_share > 45.0 and len(foreign_net) >= 10)
+    crossing_warning = bool(
+        abs_sum > 0
+        and len(foreign_net) >= 10
+        and max_single_day_share > 45.0
+        and max_single_day_abs >= 1_000_000_000.0
+    )
 
     div_state, div_label, div_tone, div_summary = _evaluate_divergence(
-        price_change_pct, total_net_value
+        price_change_pct, total_net_value, total_turnover_window=sum(total_values)
     )
 
     f_arr = np.asarray(foreign_net, dtype=float)
@@ -555,6 +617,7 @@ def compute_foreign_forensic(
             "foreign": round(acc_f, 2),
             "local_inst": round(acc_li, 2),
             "retail": round(acc_r, 2),
+            "unreported_residual": round(-(acc_f + acc_li + acc_r), 2),
         },
         "matchup_verdict": matchup_verdict,
         "matchup_tone": matchup_tone,
@@ -623,10 +686,10 @@ def compute_foreign_forensic(
 
     if delta_1m_pp is None or total_net_value == 0:
         alignment_status = "Data KSEI Terbatas"
+    elif abs(delta_1m_pp) < 0.05:
+        alignment_status = "KSEI Relatif Stabil"
     elif (total_net_value > 0 and delta_1m_pp > 0) or (total_net_value < 0 and delta_1m_pp < 0):
         alignment_status = "Searah (Konfirmasi KSEI)"
-    elif abs(delta_1m_pp) < 0.05:
-        alignment_status = "Relatif Datar di KSEI"
     else:
         alignment_status = "Divergen (Rotasi/Arbitrase Broker)"
 

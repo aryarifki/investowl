@@ -36,3 +36,20 @@ def test_foreign_hhi_logic():
     hhi_mono = compute_foreign_hhi([5000, 0])
     assert np.isclose(hhi_mono, 1.0)
 
+
+def test_broker_heatmap_single_day_no_nan():
+    """Heatmap 1 hari tidak boleh menghasilkan NaN/Inf pada z-score."""
+    import json
+    import math
+    from services.foreign_analytics import compute_broker_heatmap
+
+    res = compute_broker_heatmap([
+        {"date": "2026-11-20", "broker_code": "AK", "net_value": 5_000_000_000.0},
+        {"date": "2026-11-20", "broker_code": "BK", "net_value": -3_000_000_000.0},
+    ], top_n=15)
+    assert len(res["matrix_data"]) == 2
+    for _, _, val in res["matrix_data"]:
+        assert math.isfinite(val)
+        assert val == 0.0
+    json.dumps(res, allow_nan=False)
+
