@@ -378,8 +378,15 @@ def get_active_signals(limit: int = 50, db: Session = Depends(get_db)):
                 a.features_snapshot as daily_features
             FROM signals s
             LEFT JOIN (
-                SELECT DISTINCT ON (ticker) ticker, company_name, group_name
-                FROM analytics_foreign_flow
+                SELECT t.ticker,
+                       t.name AS company_name,
+                       COALESCE(cg.groups, t.sector) AS group_name
+                FROM tickers t
+                LEFT JOIN (
+                    SELECT ticker, STRING_AGG(DISTINCT group_name, ' / ' ORDER BY group_name) AS groups
+                    FROM ownership_staging.v_conglomerate_members
+                    GROUP BY ticker
+                ) cg ON cg.ticker = t.ticker
             ) f ON s.ticker = f.ticker
             LEFT JOIN analytics_daily_signals a ON (s.ticker = a.ticker AND s.signal_date = a.date)
             WHERE s.status = 'OPEN'
@@ -499,19 +506,24 @@ def get_confluence_screener(
             scan_10d = pd.DataFrame()
 
         q_meta = text("""
-            SELECT f.ticker, f.company_name, f.group_name, f.features,
+            SELECT t.ticker,
+                   t.name AS company_name,
+                   COALESCE(cg.groups, t.sector, '-') AS group_name,
                    s.free_float_pct
-            FROM (
-                SELECT DISTINCT ON (ticker) ticker, company_name, group_name, features
-                FROM analytics_foreign_flow
+            FROM tickers t
+            LEFT JOIN (
+                SELECT ticker, STRING_AGG(DISTINCT group_name, ' / ' ORDER BY group_name) AS groups
+                FROM ownership_staging.v_conglomerate_members
                 WHERE ticker = ANY(:tickers)
-            ) f
+                GROUP BY ticker
+            ) cg ON cg.ticker = t.ticker
             LEFT JOIN (
                 SELECT ticker, 100.0 - COALESCE(SUM(pct), 0) as free_float_pct
                 FROM company_shareholders
                 WHERE ticker = ANY(:tickers) AND (is_controlling = true OR pct >= 5.0)
                 GROUP BY ticker
-            ) s ON f.ticker = s.ticker
+            ) s ON t.ticker = s.ticker
+            WHERE t.ticker = ANY(:tickers)
         """)
         meta_rows = db.execute(q_meta, {"tickers": ticker_list}).fetchall()
         meta_map = {r.ticker: r for r in meta_rows}
@@ -589,8 +601,11 @@ def get_confluence_screener(
             comp_name = m.company_name if m and m.company_name else t
             group_name = m.group_name if m and m.group_name else "-"
             free_float = round(float(m.free_float_pct), 1) if m and m.free_float_pct is not None else 0.0
-            features = m.features if m and m.features else {}
-            foreign_z = features.get("foreign_zscore", 0.0) if isinstance(features, dict) else 0.0
+            fn_series = t_flow.tail(20)["foreign_net_broker"].fillna(0).astype(float).to_numpy()
+            if len(fn_series) >= 5 and float(np.std(fn_series)) > 0:
+                foreign_z = float((fn_series[-1] - float(np.mean(fn_series))) / float(np.std(fn_series)))
+            else:
+                foreign_z = 0.0
 
             if foreign_z > 1.0:
                 foreign_hmm = "Strong Accumulation"

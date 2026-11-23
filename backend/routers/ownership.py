@@ -124,10 +124,9 @@ def _ticker_meta(db: Session, tickers: Iterable[str]) -> dict[str, dict[str, Any
     if missing:
         rows = db.execute(
             text("""
-                SELECT DISTINCT ON (ticker) ticker, company_name, group_name
-                FROM analytics_foreign_flow
+                SELECT ticker, name, COALESCE(sector, '-') AS sector
+                FROM tickers
                 WHERE ticker = ANY(:tickers)
-                ORDER BY ticker, latest_date DESC
             """),
             {"tickers": missing},
         ).fetchall()

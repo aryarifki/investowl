@@ -365,9 +365,17 @@ def get_ownership_network_graph(
         hub_name = group_data["hub_entity"]
 
     q_comp = text("""
-        SELECT DISTINCT ON (ticker) ticker, company_name, group_name
-        FROM analytics_foreign_flow
-        WHERE ticker = ANY(:tickers)
+        SELECT t.ticker,
+               t.name AS company_name,
+               COALESCE(cg.groups, t.sector, '-') AS group_name
+        FROM tickers t
+        LEFT JOIN (
+            SELECT ticker, STRING_AGG(DISTINCT group_name, ' / ' ORDER BY group_name) AS groups
+            FROM ownership_staging.v_conglomerate_members
+            WHERE ticker = ANY(:tickers)
+            GROUP BY ticker
+        ) cg ON cg.ticker = t.ticker
+        WHERE t.ticker = ANY(:tickers)
     """)
     comp_map = {
         r[0]: {"name": r[1] or r[0], "sector": r[2] or "-"}

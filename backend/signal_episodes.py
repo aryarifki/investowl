@@ -86,8 +86,15 @@ SELECT
     COALESCE(a.features_snapshot, e.latest_features_snapshot) AS daily_features
 FROM episodes e
 LEFT JOIN (
-    SELECT DISTINCT ON (ticker) ticker, company_name, group_name
-    FROM analytics_foreign_flow
+    SELECT t.ticker,
+           t.name AS company_name,
+           COALESCE(cg.groups, t.sector) AS group_name
+    FROM tickers t
+    LEFT JOIN (
+        SELECT ticker, STRING_AGG(DISTINCT group_name, ' / ' ORDER BY group_name) AS groups
+        FROM ownership_staging.v_conglomerate_members
+        GROUP BY ticker
+    ) cg ON cg.ticker = t.ticker
 ) f ON e.ticker = f.ticker
 LEFT JOIN analytics_daily_signals a
   ON a.ticker = e.ticker

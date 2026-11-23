@@ -1003,7 +1003,18 @@ def ticker_detail(
     try:
         from sqlalchemy import text
         with storage.engine.connect() as conn:
-            query = text("SELECT company_name, group_name FROM analytics_foreign_flow WHERE ticker = :ticker LIMIT 1")
+            query = text("""
+                SELECT t.name, COALESCE(cg.groups, t.sector) AS group_name
+                FROM tickers t
+                LEFT JOIN (
+                    SELECT ticker, STRING_AGG(DISTINCT group_name, ' / ' ORDER BY group_name) AS groups
+                    FROM ownership_staging.v_conglomerate_members
+                    WHERE ticker = :ticker
+                    GROUP BY ticker
+                ) cg ON cg.ticker = t.ticker
+                WHERE t.ticker = :ticker
+                LIMIT 1
+            """)
             row = conn.execute(query, {"ticker": ticker}).fetchone()
             if row:
                 company_data["name"] = row[0] or company_data["name"]
