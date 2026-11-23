@@ -65,3 +65,28 @@ def test_get_sector_history_invalid_sector():
     resp = client.get("/api/foreign-flow/sectors/history?sector=INVALID_SECTOR")
     assert resp.status_code == 404
     assert "detail" in resp.json()
+
+
+def test_sector_flow_no_nan_and_excludes_pma_retail():
+    """Verify /sectors/summary and /sectors/history contain zero NaN/Inf and exclude PMA retail brokers."""
+    import json
+    from core.cache import invalidate_cache
+
+    invalidate_cache("sector_rotation_summary_v4*")
+    invalidate_cache("sector_history_v4:*")
+
+    r_sum = client.get("/api/foreign-flow/sectors/summary")
+    assert r_sum.status_code == 200
+    d_sum = r_sum.json()
+    json.dumps(d_sum, allow_nan=False)
+    for sec in d_sum["sectors"]:
+        assert 0.0 < sec["rs_ratio"] < 500.0
+        assert 0.0 < sec["rs_momentum"] < 500.0
+
+    r_hist = client.get("/api/foreign-flow/sectors/history?sector=IDXFINANCE&days=20")
+    assert r_hist.status_code == 200
+    d_hist = r_hist.json()
+    json.dumps(d_hist, allow_nan=False)
+    pma_retail = {"YP", "KK", "CP", "HD", "PD", "XC", "XL", "NI", "CC", "EP", "GR"}
+    brokers = {b["broker_code"] for b in d_hist.get("savior_brokers", []) + d_hist.get("culprit_brokers", [])}
+    assert not (brokers & pma_retail), f"Retail broker leaked into sector foreign brokers: {brokers & pma_retail}"

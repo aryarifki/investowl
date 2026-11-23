@@ -220,7 +220,7 @@ def _evaluate_sector_foreign_state(
 @router.get("/sectors/summary", summary="Ringkasan rotasi sektor IDX, arus transaksi, dan Relative Strength vs IHSG")
 def get_sector_rotation_summary(response: Response, db: Session = Depends(get_db)):
     response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
-    cache_key = "sector_rotation_summary_v3"
+    cache_key = "sector_rotation_summary_v4"
     if redis_client:
         try:
             cached = redis_client.get(cache_key)
@@ -245,14 +245,20 @@ def get_sector_rotation_summary(response: Response, db: Session = Depends(get_db
     if not rows_idx:
         raise HTTPException(status_code=404, detail="Data indeks sektoral belum tersedia di database.")
 
-    # 2. Query Foreign Net Flow Sektoral & Top Dynamic Stocks via Single CTE (Sub-detik & Bebas Subquery Berulang)
+    # 2. Query Foreign Net Flow Sektoral & Top Dynamic Stocks via Single CTE (Sub-detik & exact trading-day cutoffs)
     query_ff_and_top = text("""
-        WITH latest_dates AS (
-            SELECT 
-                MAX(date) as max_date,
-                MAX(date) - INTERVAL '7 days' as date_5d_start,
-                MAX(date) - INTERVAL '30 days' as date_20d_start
-            FROM broker_flow
+        WITH trading_dates AS (
+            SELECT DISTINCT date FROM broker_flow ORDER BY date DESC LIMIT 20
+        ),
+        ranked_dates AS (
+            SELECT date, ROW_NUMBER() OVER (ORDER BY date DESC) AS rn FROM trading_dates
+        ),
+        latest_dates AS (
+            SELECT
+                MAX(CASE WHEN rn = 1 THEN date END) AS max_date,
+                MIN(CASE WHEN rn <= 5 THEN date END) AS date_5d_start,
+                MIN(date) AS date_20d_start
+            FROM ranked_dates
         ),
         sector_flows AS (
             SELECT t.sector,
@@ -262,7 +268,7 @@ def get_sector_rotation_summary(response: Response, db: Session = Depends(get_db
             FROM broker_flow bf
             CROSS JOIN latest_dates ld
             JOIN tickers t ON bf.ticker = t.ticker
-            WHERE bf.date >= ld.date_20d_start AND t.sector IS NOT NULL
+            WHERE bf.date >= ld.date_20d_start AND bf.date <= ld.max_date AND t.sector IS NOT NULL
             GROUP BY t.sector
         ),
         ranked_stocks AS (
@@ -298,13 +304,13 @@ def get_sector_rotation_summary(response: Response, db: Session = Depends(get_db
     df["close"] = df["close"].astype(float)
     df["value"] = df["value"].fillna(0).astype(float)
 
-    pivot_close = df.pivot(index="date", columns="index_code", values="close")
+    pivot_close = df.pivot(index="date", columns="index_code", values="close").ffill().bfill()
     pivot_value = df.pivot(index="date", columns="index_code", values="value")
 
     latest_date = pivot_close.index[-1]
     prev_date = pivot_close.index[-2] if len(pivot_close) >= 2 else latest_date
-    date_5d = pivot_close.index[-5] if len(pivot_close) >= 5 else pivot_close.index[0]
-    date_20d = pivot_close.index[-20] if len(pivot_close) >= 20 else pivot_close.index[0]
+    date_5d = pivot_close.index[-6] if len(pivot_close) >= 6 else pivot_close.index[0]
+    date_20d = pivot_close.index[-21] if len(pivot_close) >= 21 else pivot_close.index[0]
 
     # Benchmark: COMPOSITE (IHSG)
     ihsg_now = float(pivot_close.loc[latest_date, "COMPOSITE"])
@@ -340,16 +346,25 @@ def get_sector_rotation_summary(response: Response, db: Session = Depends(get_db
         val_now = float(pivot_value.loc[latest_date, s_code]) if s_code in pivot_value.columns and pd.notnull(pivot_value.loc[latest_date, s_code]) else 0.0
         total_sector_val += val_now
 
-        # ── RRG Calculation (Smoothed) ───────────────────────────────────────
+        # ── RRG Calculation (Smoothed & NaN-safe) ────────────────────────────
         rs_raw = pivot_close[s_code] / pivot_close["COMPOSITE"]
-        rs_ratio_series = (rs_raw / rs_raw.rolling(14, min_periods=3).mean()) * 100
+        rs_ratio_series = (
+            ((rs_raw / rs_raw.rolling(14, min_periods=3).mean()) * 100)
+            .replace([np.inf, -np.inf], np.nan)
+            .fillna(100.0)
+        )
 
-        # Momentum tersaring (EMA/SMA 5-day velocity) agar tidak berisik melompat
-        rs_mom_raw = (rs_ratio_series / rs_ratio_series.shift(5)) * 100
-        rs_mom_smooth = rs_mom_raw.rolling(3, min_periods=1).mean().fillna(100.0)
+        # Momentum tersaring (5-day velocity) agar tidak berisik melompat
+        rs_mom_series = (
+            ((rs_ratio_series / rs_ratio_series.rolling(5, min_periods=2).mean()) * 100)
+            .replace([np.inf, -np.inf], np.nan)
+            .fillna(100.0)
+        )
 
-        curr_rs = round(float(rs_ratio_series.iloc[-1]), 2)
-        curr_mom = round(float(rs_mom_smooth.iloc[-1]), 2)
+        raw_rs = float(rs_ratio_series.iloc[-1])
+        raw_mom = float(rs_mom_series.iloc[-1])
+        curr_rs = round(raw_rs, 2) if np.isfinite(raw_rs) else 100.0
+        curr_mom = round(raw_mom, 2) if np.isfinite(raw_mom) else 100.0
 
         if curr_rs >= 100.0 and curr_mom >= 100.0:
             quadrant = "Leading"
@@ -439,7 +454,7 @@ def get_sector_history(
     if sector not in SECTOR_META:
         raise HTTPException(status_code=404, detail=f"Sektor '{sector}' tidak valid atau tidak terdaftar.")
 
-    cache_key = f"sector_history_v3:{sector}:{days}"
+    cache_key = f"sector_history_v4:{sector}:{days}"
     if redis_client:
         try:
             cached = redis_client.get(cache_key)
@@ -475,13 +490,15 @@ def get_sector_history(
     rows_flow = db.execute(q_sector_flow, {"db_sector": db_sec}).fetchall()
     flow_map = {str(r.date): float(r.daily_flow or 0) for r in rows_flow}
 
-    # 3. Query Top 3 Savior & Top 3 Culprit Foreign Brokers untuk Sektor Terkait (14 hari terakhir)
+    # 3. Query Top 3 Savior & Top 3 Culprit Foreign Brokers untuk Sektor Terkait (14 hari terakhir, bebas PMA retail)
     q_brokers = text("""
         SELECT ba.broker_code, SUM(ba.net_value) as net_val
         FROM broker_activity ba
         JOIN tickers t ON ba.ticker = t.ticker
+        LEFT JOIN public.broker_taxonomy bt ON bt.code = ba.broker_code
         WHERE t.sector = :db_sector
           AND (ba.participant_type ILIKE '%asing%' OR ba.broker_code IN ('ZP','AK','BK','RX','TP','KZ','YU','CS','CG','ML','MS','DB'))
+          AND COALESCE(bt.category, '') NOT IN ('retail', 'semi_ritel')
           AND ba.date >= (SELECT MAX(date) - INTERVAL '14 days' FROM broker_activity)
         GROUP BY ba.broker_code
         ORDER BY net_val DESC
@@ -518,14 +535,18 @@ def get_sector_history(
     df["close"] = df["close"].astype(float)
     df["value"] = df["value"].fillna(0).astype(float)
 
-    pivot = df.pivot(index="date", columns="index_code", values="close")
+    pivot = df.pivot(index="date", columns="index_code", values="close").ffill().bfill()
     pivot_val = df.pivot(index="date", columns="index_code", values="value")
 
     if sector not in pivot.columns or "COMPOSITE" not in pivot.columns:
         raise HTTPException(status_code=404, detail=f"Data indeks {sector} tidak lengkap.")
 
     rs_raw = pivot[sector] / pivot["COMPOSITE"]
-    rs_ratio_series = (rs_raw / rs_raw.rolling(14, min_periods=3).mean()) * 100
+    rs_ratio_series = (
+        ((rs_raw / rs_raw.rolling(14, min_periods=3).mean()) * 100)
+        .replace([np.inf, -np.inf], np.nan)
+        .fillna(100.0)
+    )
 
     recent_dates = pivot.index[-days:]
     history_points = []
@@ -535,14 +556,18 @@ def get_sector_history(
         d_str = str(d)
         d_flow = flow_map.get(d_str, 0.0)
         running_cumulative_flow += d_flow
+        raw_rs_d = float(rs_ratio_series.loc[d]) if d in rs_ratio_series.index else 100.0
+        rs_val = round(raw_rs_d, 2) if np.isfinite(raw_rs_d) else 100.0
+        close_d = float(pivot.loc[d, sector])
+        val_d = float(pivot_val.loc[d, sector]) if sector in pivot_val.columns and pd.notnull(pivot_val.loc[d, sector]) else 0.0
 
         history_points.append({
             "date": d_str,
-            "close": round(float(pivot.loc[d, sector]), 2),
-            "value": float(pivot_val.loc[d, sector]) if sector in pivot_val.columns else 0.0,
+            "close": round(close_d, 2) if np.isfinite(close_d) else 0.0,
+            "value": val_d if np.isfinite(val_d) else 0.0,
             "foreign_net": d_flow,
             "cumulative_foreign_flow": running_cumulative_flow,
-            "rs_ratio": round(float(rs_ratio_series.loc[d]), 2) if d in rs_ratio_series.index else 100.0,
+            "rs_ratio": rs_val,
         })
 
     payload = {
