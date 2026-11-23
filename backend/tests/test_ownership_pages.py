@@ -683,3 +683,55 @@ def test_stock_ownership_staging_holders_and_movements():
     assert "staging_movements_summary" in bdkr
     assert bdkr["staging_movements_summary"]["count"] > 0
 
+
+def test_ct_wave1_t5_anchor_delta_lot_nulls_last_and_profit_realization():
+    """Verify Wave #1 ct_parity fixes: aktifBeli/masukFlat non-empty, delta_lot in lots, DESC nulls last, profit peak_basis guard."""
+    from services import ct_parity
+
+    for cond in ("aktifBeli", "masukFlat"):
+        r = client.get(
+            "/api/v1/ownership/explorer/ct",
+            params={"mode": "stocks", "category": "advanced", "condition": cond, "limit": 50},
+        )
+        assert r.status_code == 200
+        assert r.json()["total"] > 0, f"Expected non-zero results for CT condition {cond}"
+
+    # Verify delta_lot == (sl_jun - sl_mei) / 100 on Bakrie Kalila ENRG
+    inv = client.get("/api/v1/ownership/investors/ct/detail", params={"name": "Bakrie Kalila Investment"})
+    assert inv.status_code == 200
+    enrg = inv.json()["holdings"][0]
+    expected_lots = round((enrg["sl_jun"] - enrg["sl_mei"]) / 100.0, 4)
+    assert enrg["delta_lot"] == pytest.approx(expected_lots, abs=0.01)
+
+    # Verify NULLS LAST on DESC sort and realized-profit peak_basis > 0 when modal <= 0
+    sorted_rows = ct_parity._sort_rows(
+        [{"id": 1, "v": None}, {"id": 2, "v": 10.0}, {"id": 3, "v": -5.0}],
+        "v",
+        "desc",
+        default="v",
+        getters={"v": lambda x: x["v"]},
+    )
+    assert [x["id"] for x in sorted_rows] == [2, 3, 1]
+
+    fake_ctx = {
+        "gl_year": 2026,
+        "gl_month_num": 10,
+        "year": 2026,
+        "tickers": {"ABCD": {"price": 100.0}},
+        "ohlc": {"ABCD": {"close": 120.0}},
+        "t5_by_ticker": {
+            "ABCD": [{"name": "Tester", "date": "10 Okt", "day_num": 10, "month_num": 10, "change_lot": -10000, "value_m": 1.2}]
+        },
+        "t5_by_name": {"Tester": []},
+    }
+    gl = ct_parity.investor_gl(
+        fake_ctx,
+        "Tester",
+        [{"ticker": "ABCD", "sl_jun": 1_000_000.0, "status": "both"}],
+    )
+    assert gl is not None
+    assert gl["modal"] < 0
+    assert gl["peak_basis"] == pytest.approx(100_000_000.0)
+    assert gl["gl"] == pytest.approx(1_100_000_000.0)
+
+

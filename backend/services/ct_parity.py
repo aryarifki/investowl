@@ -641,6 +641,15 @@ def load_context(db: Session) -> Optional[dict[str, Any]]:
         month_labels.get(month_keys[-1], "") if month_keys else ""
     )
 
+    max_t5_date: Optional[date] = None
+    for row_list in t5_by_ticker.values():
+        for tx in row_list:
+            tx_date = _t5_date(tx, now_date.year)
+            if tx_date and (max_t5_date is None or tx_date > max_t5_date):
+                max_t5_date = tx_date
+    t5_anchor_date = min(now_date, max_t5_date) if max_t5_date else now_date
+    gl_ref_date = _add_month(disclosure_date) if disclosure_date else t5_anchor_date
+
     return {
         "meta": meta,
         "month_keys": month_keys,
@@ -650,6 +659,9 @@ def load_context(db: Session) -> Optional[dict[str, Any]]:
         "last_update_date": meta.get("last_update_date"),
         "gl_month": _gl_month_label(meta),
         "now_date": now_date,
+        "t5_anchor_date": t5_anchor_date,
+        "gl_year": gl_ref_date.year,
+        "gl_month_num": gl_ref_date.month,
         "disclosure_date": disclosure_date,
         "year": now_date.year,
         "tickers": tickers,
@@ -678,12 +690,15 @@ def _lookup_investor(
 def investor_gl(
     context: dict[str, Any], name: str, holdings: list[dict[str, Any]]
 ) -> Optional[dict[str, Any]]:
-    """Peak-capital G/L, mirroring Creative Trader's October T5 semantics."""
-    now_date = context["now_date"]
+    """Peak-capital G/L, mirroring Creative Trader's GL-month T5 semantics."""
+    gl_year = context["gl_year"]
+    gl_month_num = context["gl_month_num"]
     year = context["year"]
     tickers = context["tickers"]
     ohlc = context["ohlc"]
     t5_by_ticker = context["t5_by_ticker"]
+    t5_by_name = context["t5_by_name"]
+    name_lower = _clean(name).lower()
 
     modal = 0.0
     modal_awal = 0.0
@@ -691,9 +706,11 @@ def investor_gl(
     market_now = 0.0
     has_data = False
     month_txs: list[dict[str, Any]] = []
+    seen_tickers: set[str] = set()
 
     for row in holdings:
         ticker = str(row.get("ticker") or "").upper()
+        seen_tickers.add(ticker)
         entry = tickers.get(ticker) or {}
         price_last = entry.get("price")
         latest = ohlc.get(ticker) or {}
@@ -709,13 +726,13 @@ def investor_gl(
         shares = base_shares
 
         for tx in t5_by_ticker.get(ticker, []):
-            if _clean(tx.get("name")) != name:
+            if _clean(tx.get("name")).lower() != name_lower:
                 continue
             tx_date = _t5_date(tx, year)
             if (
                 not tx_date
-                or tx_date.month != now_date.month
-                or tx_date.year != now_date.year
+                or tx_date.month != gl_month_num
+                or tx_date.year != gl_year
             ):
                 continue
             change_shares = _f(tx.get("change_lot")) * 100.0
@@ -729,10 +746,42 @@ def investor_gl(
         market_now += shares * _f(price_now)
         has_data = True
 
-    if not has_data or modal <= 0:
-        return None
+    # Include T5 transactions on tickers not yet listed in investor_holdings
+    inv_t5_rows = list(t5_by_name.get(name, []))
+    if not inv_t5_rows:
+        for cand_name, cand_rows in t5_by_name.items():
+            if cand_name.lower() == name_lower:
+                inv_t5_rows = list(cand_rows)
+                break
+    extra_by_ticker: dict[str, list[dict[str, Any]]] = {}
+    for tx in inv_t5_rows:
+        tk = str(tx.get("ticker") or "").upper()
+        if not tk or tk in seen_tickers:
+            continue
+        tx_date = _t5_date(tx, year)
+        if not tx_date or tx_date.month != gl_month_num or tx_date.year != gl_year:
+            continue
+        extra_by_ticker.setdefault(tk, []).append({**tx, "_tx_date": tx_date})
 
-    gl = market_now - modal
+    for tk, txs in extra_by_ticker.items():
+        entry = tickers.get(tk) or {}
+        latest = ohlc.get(tk) or {}
+        close = latest.get("close")
+        price_now = close if close is not None and _f(close) >= 1 else entry.get("price")
+        if price_now is None:
+            continue
+        shares = 0.0
+        for tx in txs:
+            change_shares = _f(tx.get("change_lot")) * 100.0
+            shares += change_shares
+            value_rp = _f(tx.get("value_m")) * 1_000_000_000.0
+            is_buy = change_shares >= 0
+            modal += value_rp if is_buy else -value_rp
+            month_txs.append({"date": tx["_tx_date"], "value_rp": value_rp, "is_buy": is_buy})
+        shares_now += shares
+        market_now += shares * _f(price_now)
+        has_data = True
+
     month_txs.sort(key=lambda item: item["date"])
     cash = 0.0
     min_cash = 0.0
@@ -741,6 +790,10 @@ def investor_gl(
         min_cash = min(min_cash, cash)
 
     peak_basis = modal_awal + abs(min_cash)
+    if not has_data or peak_basis <= 0:
+        return None
+
+    gl = market_now - modal
     gl_pct = (gl / peak_basis * 100.0) if peak_basis > 0 else None
     return {
         "modal": modal,
@@ -885,7 +938,8 @@ def investor_detail(db: Session, name: str) -> Optional[dict[str, Any]]:
                 "price": price or None,
                 "market_cap_b": meta.get("mktcap_b"),
                 "value_m": _round(value_m, 4),
-                "delta_lot": _round(diff, 4),
+                "delta_lot": _round(diff / 100.0, 4),
+                "delta_shares": _round(diff, 4),
                 "delta_pct": _round(
                     (_f(row.get("pct_jun")) - _f(row.get("pct_mei"))), 4
                 ),
@@ -977,17 +1031,18 @@ def _sort_rows(
     getter = getters[key]
     reverse = _clean(order).lower() != "asc"
 
-    def sort_key(row: dict[str, Any]) -> tuple[Any, ...]:
+    def sort_key(row: dict[str, Any]) -> Any:
         value = getter(row)
         if isinstance(value, str):
-            return (0, value.lower())
-        if value is None:
-            return (1, -math.inf)
+            return value.lower()
         if isinstance(value, (int, float)):
-            return (0, float(value))
-        return (0, str(value))
+            return float(value)
+        return str(value)
 
-    return sorted(rows, key=sort_key, reverse=reverse)
+    non_null = [row for row in rows if getter(row) is not None]
+    nulls = [row for row in rows if getter(row) is None]
+    non_null.sort(key=sort_key, reverse=reverse)
+    return non_null + nulls
 
 
 def _stock_common(entry: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
@@ -1084,6 +1139,9 @@ def _stock_advanced_row(
     rows = entry.get("rows") or []
     transactions = context["t5_by_ticker"].get(ticker) or []
     now_date = context["now_date"]
+    t5_anchor_date = context["t5_anchor_date"]
+    gl_year = context["gl_year"]
+    gl_month_num = context["gl_month_num"]
     year = context["year"]
     month_keys = context["month_keys"]
 
@@ -1091,13 +1149,14 @@ def _stock_advanced_row(
         net = 0.0
         count = 0
         found = False
+        lowered_names = {n.lower() for n in names} if names is not None else None
         for tx in transactions:
-            if names is not None and _clean(tx.get("name")) not in names:
+            if lowered_names is not None and _clean(tx.get("name")).lower() not in lowered_names:
                 continue
             tx_date = _t5_date(tx, year)
             if not tx_date:
                 continue
-            diff_days = (now_date - tx_date).days
+            diff_days = (t5_anchor_date - tx_date).days
             if diff_days < 0 or diff_days > max_days:
                 continue
             found = True
@@ -1117,8 +1176,8 @@ def _stock_advanced_row(
             tx_date = _t5_date(tx, year)
             if (
                 not tx_date
-                or tx_date.month != now_date.month
-                or tx_date.year != now_date.year
+                or tx_date.month != gl_month_num
+                or tx_date.year != gl_year
             ):
                 continue
             found = True
@@ -1142,8 +1201,8 @@ def _stock_advanced_row(
             tx_date = _t5_date(tx, year)
             if (
                 not tx_date
-                or tx_date.month != now_date.month
-                or tx_date.year != now_date.year
+                or tx_date.month != gl_month_num
+                or tx_date.year != gl_year
             ):
                 continue
             name = _clean(tx.get("name"))
@@ -1164,8 +1223,8 @@ def _stock_advanced_row(
         for name, group in by_investor.items():
             if group["count"] <= 5 or not group["last"]:
                 continue
-            diff_days = (now_date - group["last"]).days
-            if diff_days > 5 or group["net"] <= 0:
+            diff_days = (t5_anchor_date - group["last"]).days
+            if diff_days < 0 or diff_days > 5 or group["net"] <= 0:
                 continue
             if not best or group["net"] > best["net"]:
                 best = {"name": name, **group}
@@ -1406,13 +1465,7 @@ def _investor_advanced_rows(
     results: list[dict[str, Any]] = []
 
     if key in {"investorAktif", "investorNambah"}:
-        max_t5_date: date | None = None
-        for transactions in context["t5_by_name"].values():
-            for tx in transactions:
-                tx_date = _t5_date(tx, year)
-                if tx_date and (max_t5_date is None or tx_date > max_t5_date):
-                    max_t5_date = tx_date
-        t5_anchor_date = min(now_date, max_t5_date) if max_t5_date else now_date
+        t5_anchor_date = context["t5_anchor_date"]
 
         for name, transactions in context["t5_by_name"].items():
             holdings = context["investor_holdings"].get(name) or []
