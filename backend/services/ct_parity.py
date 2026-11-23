@@ -1406,6 +1406,14 @@ def _investor_advanced_rows(
     results: list[dict[str, Any]] = []
 
     if key in {"investorAktif", "investorNambah"}:
+        max_t5_date: date | None = None
+        for transactions in context["t5_by_name"].values():
+            for tx in transactions:
+                tx_date = _t5_date(tx, year)
+                if tx_date and (max_t5_date is None or tx_date > max_t5_date):
+                    max_t5_date = tx_date
+        t5_anchor_date = min(now_date, max_t5_date) if max_t5_date else now_date
+
         for name, transactions in context["t5_by_name"].items():
             holdings = context["investor_holdings"].get(name) or []
             lf = _investor_lf(holdings)
@@ -1419,7 +1427,7 @@ def _investor_advanced_rows(
                 tx_date = _t5_date(tx, year)
                 if not tx_date:
                     continue
-                diff_days = (now_date - tx_date).days
+                diff_days = (t5_anchor_date - tx_date).days
                 if diff_days < 0 or diff_days > 30:
                     continue
                 count += 1
