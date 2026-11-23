@@ -5,6 +5,7 @@ from datetime import date
 from typing import Optional, List, Any
 import json
 import time
+import numpy as np
 import pandas as pd
 
 from database import get_db
@@ -21,6 +22,7 @@ def refresh_signal_cache():
     """Invalidasi seluruh cache sinyal dan confluence agar sinkron instan dengan hasil scan terbaru (P1 #33)."""
     cleared = invalidate_cache("signal:*")
     cleared += invalidate_cache("confluence_v2:*")
+    cleared += invalidate_cache("confluence_raw*")
     return {"status": "ok", "cleared_keys": cleared}
 
 def _normalize_prob(value: Any) -> Optional[float]:
@@ -472,7 +474,7 @@ def get_confluence_screener(
     db: Session = Depends(get_db)
 ):
     """Multi-parameter confluence screener combining bandarmology conviction, foreign flow HMM, and float stats."""
-    raw_cache_key = f"confluence_raw_v2:{universe_mode}|{analysis_date}|{window_days}|{tickers}"
+    raw_cache_key = f"confluence_raw_v3:{universe_mode}|{analysis_date}|{window_days}|{tickers}"
     cached_entry = cache.get(raw_cache_key)
 
     if cached_entry:
@@ -518,9 +520,14 @@ def get_confluence_screener(
                 GROUP BY ticker
             ) cg ON cg.ticker = t.ticker
             LEFT JOIN (
-                SELECT ticker, 100.0 - COALESCE(SUM(pct), 0) as free_float_pct
+                SELECT ticker,
+                       CASE
+                           WHEN COALESCE(SUM(CASE WHEN (name ILIKE 'Masyarakat%' OR name ILIKE 'Publik%') THEN pct ELSE 0 END), 0) > 0
+                           THEN LEAST(100.0, COALESCE(SUM(CASE WHEN (name ILIKE 'Masyarakat%' OR name ILIKE 'Publik%') THEN pct ELSE 0 END), 0))
+                           ELSE GREATEST(0.0, LEAST(100.0, 100.0 - COALESCE(SUM(CASE WHEN (is_controlling = true OR pct >= 5.0) AND NOT (name ILIKE 'Masyarakat%' OR name ILIKE 'Publik%') THEN pct ELSE 0 END), 0)))
+                       END AS free_float_pct
                 FROM company_shareholders
-                WHERE ticker = ANY(:tickers) AND (is_controlling = true OR pct >= 5.0)
+                WHERE ticker = ANY(:tickers)
                 GROUP BY ticker
             ) s ON t.ticker = s.ticker
             WHERE t.ticker = ANY(:tickers)

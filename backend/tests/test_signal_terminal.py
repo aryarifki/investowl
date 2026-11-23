@@ -185,3 +185,18 @@ def test_get_outcomes_export():
         assert "features" in first
         assert isinstance(first["features"], dict)
 
+
+def test_confluence_screener_cold_cache_and_free_float_public_exclusion():
+    """Verify cold-cache confluence screener runs without NameError: np and keeps authentic blue-chip free float."""
+    from core.cache import cache
+
+    cache.delete("confluence_raw_v3:lq45|None|20|BBCA,BBRI,GOTO,ASII")
+    resp = client.get("/api/signal/confluence-screener?tickers=BBCA,BBRI,GOTO,ASII&window_days=20")
+    assert resp.status_code == 200
+    data = resp.json()["data"]
+    assert len(data) == 4
+    by_tk = {row["ticker"]: row for row in data}
+    for tk in ("BBCA", "BBRI", "GOTO", "ASII"):
+        assert by_tk[tk]["free_float_est"] > 40.0, f"{tk} free_float_est wrong: {by_tk[tk]['free_float_est']}"
+        assert "LOW_FLOAT" not in by_tk[tk]["quick_tags"], f"{tk} wrongly tagged LOW_FLOAT"
+
