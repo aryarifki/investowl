@@ -20,13 +20,7 @@ from sqlalchemy.orm import Session
 
 from config import settings
 from database import get_db
-from services.foreign_analytics import (
-    compute_broker_heatmap,
-    compute_broker_network,
-    compute_foreign_hhi,
-    compute_hmm_regime,
-    compute_var_irf,
-)
+from services.foreign_forensic import compute_foreign_forensic
 
 logger = logging.getLogger(__name__)
 
@@ -570,23 +564,35 @@ def get_sector_history(
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# 2. FOREIGN FLOW DEEP DIVE (3-TIER JIT ENGINE)
+# 2. FOREIGN FLOW DEEP DIVE (ON-DEMAND FOREIGN SMART MONEY FORENSIC ENGINE)
 # ─────────────────────────────────────────────────────────────────────────────
 
-@router.get("/{ticker}", summary="Deep Dive Analitik Foreign Flow Emiten (3-Tier JIT Engine)")
+@router.get("/{ticker}", summary="Deep Dive Analitik Foreign Flow Emiten (Foreign Smart Money Forensic)")
 def get_foreign_flow_analytics(
     ticker: str,
     lookback_days: int = Query(20, ge=20, le=250),
     db: Session = Depends(get_db),
 ):
     """
-    Mengambil data analitik Foreign Flow (HMM, VAR, Broker Heatmap, Louvain Network).
-    Tier 1: Redis In-Memory Cache (< 2 ms) — read-only
-    Tier 2: PostgreSQL Pre-computed Table (< 15 ms) — diisi oleh ETL batch SMtracker
-    Tier 3: JIT Real-time Compute (< 250 ms) — tanpa menulis ke PostgreSQL
+    Mengambil data analitik Foreign Smart Money Forensic (4 modul on-demand):
+    1. Foreign Cost Basis & Inventory Tracker (VWAP Asing, Floating PnL, Top Broker Asing)
+    2. Foreign Impact & Divergence Radar (Foreign Power, Partisipasi, Korelasi, 4-State Divergence)
+    3. Counterparty Tug-of-War (Asing vs Institusi Lokal vs Ritel + Heatmap)
+    4. KSEI Reality Check (% Asing >1%/<1%, Delta MoM, Transaksi T5)
     """
     ticker = ticker.upper().strip()
-    cache_key = f"ff_deepdive_v3:{ticker}:{lookback_days}"
+
+    latest_date = db.execute(
+        text("SELECT MAX(date) FROM public.broker_flow WHERE ticker = :ticker"),
+        {"ticker": ticker},
+    ).scalar()
+    if latest_date is None:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Emiten '{ticker}' belum memiliki data transaksi asing di database.",
+        )
+
+    cache_key = f"ff_forensic_v4:{ticker}:{lookback_days}:{latest_date}"
 
     # ── Tier 1: Cek Cache Redis L1 ───────────────────────────────────────────
     if redis_client:
@@ -597,154 +603,16 @@ def get_foreign_flow_analytics(
         except Exception as e:
             logger.warning(f"[Cache] Redis get failed for {cache_key}: {e}")
 
-    # ── Tier 2: Ambil data dari tabel pre-computed PostgreSQL ─────────────────
-    query = text("""
-        SELECT ticker, lookback_days, latest_date, features, timeseries, models, 
-               company_name, group_name
-        FROM analytics_foreign_flow
-        WHERE ticker = :ticker AND lookback_days = :lookback_days
-    """)
-    row = db.execute(query, {"ticker": ticker, "lookback_days": lookback_days}).fetchone()
+    # ── Tier 2: On-Demand Forensic SQL Engine (Zero Daily Batch) ─────────────
+    try:
+        payload = compute_foreign_forensic(db, ticker, lookback_days)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
-    # Periksa apakah data DB masih segar (maksimal selisih 7 hari kalender dari data bursa terbaru)
-    if row and row.timeseries and row.models:
-        days_stale = None
-        if row.latest_date:
-            days_stale = (date.today() - row.latest_date).days
-
-        if days_stale is not None and days_stale > 7:
-            logger.warning(
-                f"[JIT] Pre-computed DB data for {ticker} is stale ({days_stale}d old, latest={row.latest_date}). "
-                f"Falling back to Tier 3 JIT compute."
-            )
-        else:
-            payload = {
-                "ticker": row.ticker,
-                "company": {
-                    "name": row.company_name or "Perusahaan Tidak Diketahui",
-                    "group": row.group_name or "Independen / Belum Terpetakan",
-                },
-                "lookback_days": row.lookback_days,
-                "latest_date": str(row.latest_date),
-                "features": row.features or {},
-                "timeseries": row.timeseries or {},
-                "models": row.models or {},
-            }
-            if redis_client:
-                try:
-                    redis_client.setex(cache_key, 28800, json.dumps(payload))
-                except Exception as e:
-                    logger.warning(f"[Cache] Redis setex failed for {cache_key}: {e}")
-            return payload
-
-    # ── Tier 3: JIT Real-Time Compute Fallback (Sub-detik, Zero-404) ──────────
-    logger.info(f"[JIT] Computing foreign flow analytics on-the-fly for {ticker} ({lookback_days}D)...")
-
-    # 1. Fetch makro (broker_flow + prices)
-    q_macro = text("""
-        SELECT bf.date, bf.foreign_net_broker, p.close
-        FROM broker_flow bf
-        LEFT JOIN prices p ON bf.ticker = p.ticker AND bf.date = p.date
-        WHERE bf.ticker = :ticker
-        ORDER BY bf.date DESC
-        LIMIT :limit
-    """)
-    rows_macro = db.execute(q_macro, {"ticker": ticker, "limit": max(lookback_days * 2, 60)}).fetchall()
-
-    if len(rows_macro) < 15:
-        raise HTTPException(
-            status_code=404,
-            detail=f"Riwayat transaksi emiten '{ticker}' belum mencukupi untuk analitik statistik (min. 15 hari bursa).",
-        )
-
-    # Potong data sesuai lookback_days dan tetapkan batas rentang tanggal
-    rows_macro_sorted = list(reversed(rows_macro))[-lookback_days:]
-    dates = [str(r.date) for r in rows_macro_sorted]
-    foreign_net = [float(r.foreign_net_broker or 0) for r in rows_macro_sorted]
-    closes = [float(r.close or 0) for r in rows_macro_sorted]
-    start_date = rows_macro_sorted[0].date
-    end_date = rows_macro_sorted[-1].date
-
-    returns = [0.0]
-    for i in range(1, len(closes)):
-        prev = closes[i - 1]
-        returns.append(float((closes[i] - prev) / prev) if prev > 0 else 0.0)
-
-    # 2. Fetch metadata emiten
-    q_meta = text("""
-        SELECT t.name, m.conglomerate_group
-        FROM tickers t
-        LEFT JOIN master_emiten m ON t.ticker = m.ticker
-        WHERE t.ticker = :ticker
-    """)
-    meta_row = db.execute(q_meta, {"ticker": ticker}).fetchone()
-    company_name = meta_row.name if meta_row and meta_row.name else f"PT {ticker} Tbk"
-    group_name = meta_row.conglomerate_group if meta_row and meta_row.conglomerate_group else "Independen / Belum Terpetakan"
-
-    # 3. Fetch aktivitas broker asing terikat rentang tanggal tepat (Bebas LIMIT 2000 & Filter Python)
-    q_micro = text("""
-        SELECT date, broker_code, net_value
-        FROM broker_activity
-        WHERE ticker = :ticker 
-          AND participant_type = 'Asing'
-          AND date >= :start_date AND date <= :end_date
-        ORDER BY date ASC
-    """)
-    rows_micro = db.execute(q_micro, {"ticker": ticker, "start_date": start_date, "end_date": end_date}).fetchall()
-
-    micro_rows = [
-        {"date": str(r.date), "broker_code": str(r.broker_code).strip(), "net_value": float(r.net_value or 0)}
-        for r in rows_micro
-    ]
-
-    broker_net_totals: Dict[str, float] = {}
-    for r in micro_rows:
-        code = r["broker_code"]
-        broker_net_totals[code] = broker_net_totals.get(code, 0.0) + r["net_value"]
-
-    # 4. Eksekusi Komputasi Analitik
-    hhi_score = compute_foreign_hhi(list(broker_net_totals.values()))
-    regime_data = compute_hmm_regime(foreign_net, n_states=3)
-    var_irf_data = compute_var_irf(foreign_net, returns, lags=2, horizon=10)
-    heatmap_data = compute_broker_heatmap(micro_rows, top_n=15)
-    network_data = compute_broker_network(micro_rows, lookback_days, min_active_ratio=0.2, corr_threshold=0.65)
-
-    f_arr = np.array(foreign_net)
-    std_val = float(np.std(f_arr))
-    zscore = float((f_arr[-1] - np.mean(f_arr)) / std_val) if std_val > 0 else 0.0
-
-    payload = {
-        "ticker": ticker,
-        "company": {"name": company_name, "group": group_name},
-        "lookback_days": lookback_days,
-        "latest_date": dates[-1],
-        "features": {
-            "foreign_hhi": round(hhi_score, 4),
-            "foreign_zscore": round(zscore, 2),
-        },
-        "timeseries": {
-            "dates": dates,
-            "foreign_net": foreign_net,
-            "close_prices": closes,
-            "hmm_states": [int(x) for x in regime_data.get("states", [])],
-        },
-        "models": {
-            "regime_probabilities": [
-                [float(p) for p in row_p] for row_p in regime_data.get("probabilities", [])
-            ],
-            "impulse_response": var_irf_data,
-            "broker_heatmap": heatmap_data,
-            "broker_network": network_data,
-        },
-    }
-
-    # 5. Simpan ke Redis (Cache 8 jam)
     if redis_client:
         try:
-            redis_client.setex(cache_key, 28800, json.dumps(payload))
+            redis_client.setex(cache_key, 21600, json.dumps(payload))
         except Exception as e:
             logger.warning(f"[Cache] Redis setex failed for {cache_key}: {e}")
 
-    # GET tetap read-only: tidak ada write ke PostgreSQL dari jalur ini.
-    # Tabel analytics_foreign_flow diisi oleh ETL batch (SMtracker etl_foreign_flow.py).
     return payload
