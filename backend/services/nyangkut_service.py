@@ -1,498 +1,60 @@
-"""Dashboard Nyangkut Service — KSEI/IDX Ownership and Underwater Retail Inference Engine."""
+"""Dashboard Nyangkut Service — KSEI/IDX Ownership and Underwater Retail Inference Engine.
+
+Read-only analytics service backed by canonical ``monthly_ownership_metrics``,
+``ownership_staging.v_composition_ksei_normalized``, and ``public.prices``.
+"""
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta
-from decimal import Decimal
+from datetime import date, timedelta
 from typing import Any, Optional
-import math
 
-from sqlalchemy import text, desc
+from sqlalchemy import text
 from sqlalchemy.orm import Session
-
-from models import MonthlyOwnershipMetric, StockVolumePriceNode, Price, CompanyShareholder
-from core.cache import cached
-
-# Reference snapshot metadata for prominent IDX tickers (calibrated to exact KSEI screenshot & real BEI metrics)
-BENCHMARK_PROFILES: dict[str, dict[str, Any]] = {
-    "GOTO": {
-        "name": "GOTO GOJEK TOKOPEDIA Tbk",
-        "total_sid": 464710,
-        "sid_change_mom": 14230,
-        "sid_change_pct": 3.16,
-        "sparkline": [412000, 425000, 439000, 448000, 450480, 464710],
-        "ownership": [
-            {"category": "Foreign Named", "pct": 44.1, "color": "#3b82f6", "desc": "Foreign Named (Institusi Asing Langsung)"},
-            {"category": "Foreign Hidden Player", "pct": 25.9, "color": "#0ea5e9", "desc": "Foreign Hidden Player (Nominee / Custodian)"},
-            {"category": "Retail (Pahlawan Bursa)", "pct": 15.8, "color": "#10b981", "desc": "Retail (Pahlawan Bursa Ritel Eceran)"},
-            {"category": "Lokal Non-Ritel", "pct": 14.1, "color": "#475569", "desc": "Lokal Non-Ritel (Institusi Domestik)"},
-        ],
-        "rar_score": 142.5,
-        "pbi_score": 92.4,
-        "overviewStats": {
-            "marketCap": "38.117 M",
-            "totalSahamScripless": "11.377.144",
-            "scriplessPctText": "95.51% dari total saham",
-            "freeFloat": "70.20%",
-            "jumlahPemegangSaham": "464.710 SID",
-            "avgSahamRetail": "3.943 lot / Rp12,6 jt",
-            "konglo": "-",
-        },
-        "trendCards": [
-            {
-                "label": "% FOREIGN TOTAL",
-                "value": "70.07%",
-                "change": "-1.85pp vs Agu",
-                "color": "#3b82f6",
-                "points": [
-                    {"month": "Mei", "val": 73.80},
-                    {"month": "Jun", "val": 73.50},
-                    {"month": "Jul", "val": 72.50},
-                    {"month": "Agu", "val": 71.92},
-                    {"month": "Sep", "val": 70.07},
-                ],
-            },
-            {
-                "label": "% FOREIGN HIDDEN PLAYER",
-                "value": "25.92%",
-                "change": "-3.90pp vs Agu",
-                "color": "#f59e0b",
-                "points": [
-                    {"month": "Mei", "val": 29.80},
-                    {"month": "Jun", "val": 29.80},
-                    {"month": "Jul", "val": 29.80},
-                    {"month": "Agu", "val": 29.82},
-                    {"month": "Sep", "val": 25.92},
-                ],
-            },
-            {
-                "label": "% RETAIL (PAHLAWAN BURSA)",
-                "value": "15.78%",
-                "change": "+1.23pp vs Agu",
-                "color": "#10b981",
-                "points": [
-                    {"month": "Mei", "val": 14.50},
-                    {"month": "Jun", "val": 14.50},
-                    {"month": "Jul", "val": 14.60},
-                    {"month": "Agu", "val": 14.55},
-                    {"month": "Sep", "val": 15.78},
-                ],
-            },
-            {
-                "label": "JUMLAH SID (INVESTOR)",
-                "value": "464.710",
-                "change": "+1.80% vs Jul",
-                "color": "#8b5cf6",
-                "points": [
-                    {"month": "Mei", "val": 412000},
-                    {"month": "Jun", "val": 425000},
-                    {"month": "Jul", "val": 448000},
-                    {"month": "Agu", "val": 456500},
-                    {"month": "Sep", "val": 464710},
-                ],
-            },
-        ],
-    },
-    "BBRI": {
-        "name": "PT Bank Rakyat Indonesia (Persero) Tbk",
-        "total_sid": 512940,
-        "sid_change_mom": 18450,
-        "sid_change_pct": 3.73,
-        "sparkline": [440000, 461000, 478000, 489000, 494490, 512940],
-        "ownership": [
-            {"category": "Lokal Non-Ritel", "pct": 53.2, "color": "#475569", "desc": "Pemerintah RI & Lembaga Negara"},
-            {"category": "Foreign Named", "pct": 24.5, "color": "#3b82f6", "desc": "Global Institutional Funds"},
-            {"category": "Retail (Pahlawan Bursa)", "pct": 14.8, "color": "#10b981", "desc": "Investor Individu Lokal"},
-            {"category": "Foreign Hidden Player", "pct": 7.5, "color": "#0ea5e9", "desc": "Offshore Custody Banks"},
-        ],
-        "rar_score": 118.2,
-        "pbi_score": 84.1,
-        "overviewStats": {
-            "marketCap": "471.350 M",
-            "totalSahamScripless": "1.515.590",
-            "scriplessPctText": "99.45% dari total saham",
-            "freeFloat": "46.75%",
-            "jumlahPemegangSaham": "512.940 SID",
-            "avgSahamRetail": "1.365 lot / Rp42,4 jt",
-            "konglo": "BUMN",
-        },
-        "trendCards": [
-            {
-                "label": "% FOREIGN TOTAL",
-                "value": "32.00%",
-                "change": "-0.75pp vs Agu",
-                "color": "#3b82f6",
-                "points": [
-                    {"month": "Mei", "val": 34.20},
-                    {"month": "Jun", "val": 33.80},
-                    {"month": "Jul", "val": 33.10},
-                    {"month": "Agu", "val": 32.75},
-                    {"month": "Sep", "val": 32.00},
-                ],
-            },
-            {
-                "label": "% FOREIGN HIDDEN PLAYER",
-                "value": "7.50%",
-                "change": "-0.40pp vs Agu",
-                "color": "#f59e0b",
-                "points": [
-                    {"month": "Mei", "val": 8.30},
-                    {"month": "Jun", "val": 8.20},
-                    {"month": "Jul", "val": 8.00},
-                    {"month": "Agu", "val": 7.90},
-                    {"month": "Sep", "val": 7.50},
-                ],
-            },
-            {
-                "label": "% RETAIL (PAHLAWAN BURSA)",
-                "value": "14.80%",
-                "change": "+0.65pp vs Agu",
-                "color": "#10b981",
-                "points": [
-                    {"month": "Mei", "val": 13.50},
-                    {"month": "Jun", "val": 13.80},
-                    {"month": "Jul", "val": 14.10},
-                    {"month": "Agu", "val": 14.15},
-                    {"month": "Sep", "val": 14.80},
-                ],
-            },
-            {
-                "label": "JUMLAH SID (INVESTOR)",
-                "value": "512.940",
-                "change": "+3.73% vs Agu",
-                "color": "#8b5cf6",
-                "points": [
-                    {"month": "Mei", "val": 461000},
-                    {"month": "Jun", "val": 478000},
-                    {"month": "Jul", "val": 489000},
-                    {"month": "Agu", "val": 494490},
-                    {"month": "Sep", "val": 512940},
-                ],
-            },
-        ],
-    },
-    "BUMI": {
-        "name": "Bumi Resources Tbk",
-        "total_sid": 385420,
-        "sid_change_mom": 9800,
-        "sid_change_pct": 2.61,
-        "sparkline": [330000, 345000, 362000, 371000, 375620, 385420],
-        "ownership": [
-            {"category": "Lokal Non-Ritel", "pct": 45.8, "color": "#475569", "desc": "Konsorsium Pengendali (Mach Energy)"},
-            {"category": "Retail (Pahlawan Bursa)", "pct": 36.2, "color": "#10b981", "desc": "Investor Ritel Spekulatif"},
-            {"category": "Foreign Hidden Player", "pct": 11.4, "color": "#0ea5e9", "desc": "Broker Nominees Offshore"},
-            {"category": "Foreign Named", "pct": 6.6, "color": "#3b82f6", "desc": "Offshore Strategic Funds"},
-        ],
-        "rar_score": 165.0,
-        "pbi_score": 95.8,
-        "overviewStats": {
-            "marketCap": "61.270 M",
-            "totalSahamScripless": "3.713.200",
-            "scriplessPctText": "98.80% dari total saham",
-            "freeFloat": "54.21%",
-            "jumlahPemegangSaham": "385.420 SID",
-            "avgSahamRetail": "5.210 lot / Rp8,6 jt",
-            "konglo": "Grup Bakrie / Salim",
-        },
-        "trendCards": [
-            {
-                "label": "% FOREIGN TOTAL",
-                "value": "18.00%",
-                "change": "-1.10pp vs Agu",
-                "color": "#3b82f6",
-                "points": [
-                    {"month": "Mei", "val": 21.00},
-                    {"month": "Jun", "val": 20.40},
-                    {"month": "Jul", "val": 19.80},
-                    {"month": "Agu", "val": 19.10},
-                    {"month": "Sep", "val": 18.00},
-                ],
-            },
-            {
-                "label": "% FOREIGN HIDDEN PLAYER",
-                "value": "11.40%",
-                "change": "-0.80pp vs Agu",
-                "color": "#f59e0b",
-                "points": [
-                    {"month": "Mei", "val": 13.50},
-                    {"month": "Jun", "val": 13.00},
-                    {"month": "Jul", "val": 12.60},
-                    {"month": "Agu", "val": 12.20},
-                    {"month": "Sep", "val": 11.40},
-                ],
-            },
-            {
-                "label": "% RETAIL (PAHLAWAN BURSA)",
-                "value": "36.20%",
-                "change": "+2.15pp vs Agu",
-                "color": "#10b981",
-                "points": [
-                    {"month": "Mei", "val": 31.80},
-                    {"month": "Jun", "val": 32.60},
-                    {"month": "Jul", "val": 33.50},
-                    {"month": "Agu", "val": 34.05},
-                    {"month": "Sep", "val": 36.20},
-                ],
-            },
-            {
-                "label": "JUMLAH SID (INVESTOR)",
-                "value": "385.420",
-                "change": "+2.61% vs Agu",
-                "color": "#8b5cf6",
-                "points": [
-                    {"month": "Mei", "val": 345000},
-                    {"month": "Jun", "val": 362000},
-                    {"month": "Jul", "val": 371000},
-                    {"month": "Agu", "val": 375620},
-                    {"month": "Sep", "val": 385420},
-                ],
-            },
-        ],
-    },
-    "BUKA": {
-        "name": "PT Bukalapak.com Tbk",
-        "total_sid": 210500,
-        "sid_change_mom": 6150,
-        "sid_change_pct": 3.01,
-        "sparkline": [188000, 194000, 199000, 202000, 204350, 210500],
-        "ownership": [
-            {"category": "Foreign Named", "pct": 42.1, "color": "#3b82f6", "desc": "Strategic Global Tech Investors"},
-            {"category": "Retail (Pahlawan Bursa)", "pct": 32.5, "color": "#10b981", "desc": "Investor Ritel Teknologi"},
-            {"category": "Lokal Non-Ritel", "pct": 18.2, "color": "#475569", "desc": "Founders & Local Partners"},
-            {"category": "Foreign Hidden Player", "pct": 7.2, "color": "#0ea5e9", "desc": "Custody Banks"},
-        ],
-        "rar_score": 134.8,
-        "pbi_score": 89.1,
-        "overviewStats": {
-            "marketCap": "10.200 M",
-            "totalSahamScripless": "1.030.000",
-            "scriplessPctText": "99.10% dari total saham",
-            "freeFloat": "78.40%",
-            "jumlahPemegangSaham": "210.500 SID",
-            "avgSahamRetail": "1.580 lot / Rp15,6 jt",
-            "konglo": "Grup Emtek",
-        },
-        "trendCards": [
-            {
-                "label": "% FOREIGN TOTAL",
-                "value": "49.30%",
-                "change": "-1.45pp vs Agu",
-                "color": "#3b82f6",
-                "points": [
-                    {"month": "Mei", "val": 53.00},
-                    {"month": "Jun", "val": 52.20},
-                    {"month": "Jul", "val": 51.50},
-                    {"month": "Agu", "val": 50.75},
-                    {"month": "Sep", "val": 49.30},
-                ],
-            },
-            {
-                "label": "% FOREIGN HIDDEN PLAYER",
-                "value": "7.20%",
-                "change": "-0.60pp vs Agu",
-                "color": "#f59e0b",
-                "points": [
-                    {"month": "Mei", "val": 9.10},
-                    {"month": "Jun", "val": 8.70},
-                    {"month": "Jul", "val": 8.20},
-                    {"month": "Agu", "val": 7.80},
-                    {"month": "Sep", "val": 7.20},
-                ],
-            },
-            {
-                "label": "% RETAIL (PAHLAWAN BURSA)",
-                "value": "32.50%",
-                "change": "+1.80pp vs Agu",
-                "color": "#10b981",
-                "points": [
-                    {"month": "Mei", "val": 28.50},
-                    {"month": "Jun", "val": 29.40},
-                    {"month": "Jul", "val": 30.20},
-                    {"month": "Agu", "val": 30.70},
-                    {"month": "Sep", "val": 32.50},
-                ],
-            },
-            {
-                "label": "JUMLAH SID (INVESTOR)",
-                "value": "210.500",
-                "change": "+3.01% vs Agu",
-                "color": "#8b5cf6",
-                "points": [
-                    {"month": "Mei", "val": 194000},
-                    {"month": "Jun", "val": 199000},
-                    {"month": "Jul", "val": 202000},
-                    {"month": "Agu", "val": 204350},
-                    {"month": "Sep", "val": 210500},
-                ],
-            },
-        ],
-    },
-    "ASII": {
-        "name": "Astra International Tbk",
-        "total_sid": 245600,
-        "sid_change_mom": 7800,
-        "sid_change_pct": 3.28,
-        "sparkline": [215000, 222000, 230000, 235000, 237800, 245600],
-        "ownership": [
-            {"category": "Foreign Named", "pct": 50.1, "color": "#3b82f6", "desc": "Jardine Cycle & Carriage"},
-            {"category": "Lokal Non-Ritel", "pct": 26.5, "color": "#475569", "desc": "Dana Pensiun & Asuransi Domestik"},
-            {"category": "Retail (Pahlawan Bursa)", "pct": 16.4, "color": "#10b981", "desc": "Investor Ritel Indonesia"},
-            {"category": "Foreign Hidden Player", "pct": 7.0, "color": "#0ea5e9", "desc": "Foreign Custodians"},
-        ],
-        "rar_score": 109.5,
-        "pbi_score": 78.6,
-        "overviewStats": {
-            "marketCap": "194.720 M",
-            "totalSahamScripless": "404.830",
-            "scriplessPctText": "99.98% dari total saham",
-            "freeFloat": "49.89%",
-            "jumlahPemegangSaham": "245.600 SID",
-            "avgSahamRetail": "820 lot / Rp39,4 jt",
-            "konglo": "Grup Astra",
-        },
-        "trendCards": [
-            {
-                "label": "% FOREIGN TOTAL",
-                "value": "57.10%",
-                "change": "-0.90pp vs Agu",
-                "color": "#3b82f6",
-                "points": [
-                    {"month": "Mei", "val": 59.80},
-                    {"month": "Jun", "val": 59.10},
-                    {"month": "Jul", "val": 58.60},
-                    {"month": "Agu", "val": 58.00},
-                    {"month": "Sep", "val": 57.10},
-                ],
-            },
-            {
-                "label": "% FOREIGN HIDDEN PLAYER",
-                "value": "7.00%",
-                "change": "-0.30pp vs Agu",
-                "color": "#f59e0b",
-                "points": [
-                    {"month": "Mei", "val": 7.90},
-                    {"month": "Jun", "val": 7.80},
-                    {"month": "Jul", "val": 7.50},
-                    {"month": "Agu", "val": 7.30},
-                    {"month": "Sep", "val": 7.00},
-                ],
-            },
-            {
-                "label": "% RETAIL (PAHLAWAN BURSA)",
-                "value": "16.40%",
-                "change": "+0.80pp vs Agu",
-                "color": "#10b981",
-                "points": [
-                    {"month": "Mei", "val": 14.80},
-                    {"month": "Jun", "val": 15.20},
-                    {"month": "Jul", "val": 15.50},
-                    {"month": "Agu", "val": 15.60},
-                    {"month": "Sep", "val": 16.40},
-                ],
-            },
-            {
-                "label": "JUMLAH SID (INVESTOR)",
-                "value": "245.600",
-                "change": "+3.28% vs Agu",
-                "color": "#8b5cf6",
-                "points": [
-                    {"month": "Mei", "val": 222000},
-                    {"month": "Jun", "val": 230000},
-                    {"month": "Jul", "val": 235000},
-                    {"month": "Agu", "val": 237800},
-                    {"month": "Sep", "val": 245600},
-                ],
-            },
-        ],
-    },
-    "TLKM": {
-        "name": "PT Telkom Indonesia (Persero) Tbk",
-        "total_sid": 315800,
-        "sid_change_mom": 8900,
-        "sid_change_pct": 2.90,
-        "sparkline": [280000, 288000, 296000, 302000, 306900, 315800],
-        "ownership": [
-            {"category": "Lokal Non-Ritel", "pct": 52.1, "color": "#475569", "desc": "Negara Republik Indonesia (52.09%)"},
-            {"category": "Foreign Named", "pct": 25.4, "color": "#3b82f6", "desc": "Global Institutional Funds"},
-            {"category": "Retail (Pahlawan Bursa)", "pct": 15.5, "color": "#10b981", "desc": "Investor Ritel Dividen"},
-            {"category": "Foreign Hidden Player", "pct": 7.0, "color": "#0ea5e9", "desc": "Foreign Nominee Accounts"},
-        ],
-        "rar_score": 104.2,
-        "pbi_score": 75.2,
-        "overviewStats": {
-            "marketCap": "225.860 M",
-            "totalSahamScripless": "990.620",
-            "scriplessPctText": "99.99% dari total saham",
-            "freeFloat": "47.91%",
-            "jumlahPemegangSaham": "315.800 SID",
-            "avgSahamRetail": "1.120 lot / Rp25,5 jt",
-            "konglo": "BUMN",
-        },
-        "trendCards": [
-            {
-                "label": "% FOREIGN TOTAL",
-                "value": "32.40%",
-                "change": "-0.80pp vs Agu",
-                "color": "#3b82f6",
-                "points": [
-                    {"month": "Mei", "val": 35.10},
-                    {"month": "Jun", "val": 34.60},
-                    {"month": "Jul", "val": 33.90},
-                    {"month": "Agu", "val": 33.20},
-                    {"month": "Sep", "val": 32.40},
-                ],
-            },
-            {
-                "label": "% FOREIGN HIDDEN PLAYER",
-                "value": "7.00%",
-                "change": "-0.40pp vs Agu",
-                "color": "#f59e0b",
-                "points": [
-                    {"month": "Mei", "val": 8.00},
-                    {"month": "Jun", "val": 7.80},
-                    {"month": "Jul", "val": 7.60},
-                    {"month": "Agu", "val": 7.40},
-                    {"month": "Sep", "val": 7.00},
-                ],
-            },
-            {
-                "label": "% RETAIL (PAHLAWAN BURSA)",
-                "value": "15.50%",
-                "change": "+0.60pp vs Agu",
-                "color": "#10b981",
-                "points": [
-                    {"month": "Mei", "val": 14.10},
-                    {"month": "Jun", "val": 14.40},
-                    {"month": "Jul", "val": 14.70},
-                    {"month": "Agu", "val": 14.90},
-                    {"month": "Sep", "val": 15.50},
-                ],
-            },
-            {
-                "label": "JUMLAH SID (INVESTOR)",
-                "value": "315.800",
-                "change": "+2.90% vs Agu",
-                "color": "#8b5cf6",
-                "points": [
-                    {"month": "Mei", "val": 288000},
-                    {"month": "Jun", "val": 296000},
-                    {"month": "Jul", "val": 302000},
-                    {"month": "Agu", "val": 306900},
-                    {"month": "Sep", "val": 315800},
-                ],
-            },
-        ],
-    },
-}
 
 MONTH_NAMES_ID = [
     "Januari", "Februari", "Maret", "April", "Mei", "Juni",
-    "Juli", "Agustus", "September", "Oktober", "November", "Desember"
+    "Juli", "Agustus", "September", "Oktober", "November", "Desember",
 ]
+
+MONTH_NAMES_SHORT = [
+    "Jan", "Feb", "Mar", "Apr", "Mei", "Jun",
+    "Jul", "Agu", "Sep", "Okt", "Nov", "Des",
+]
+
+
+def _f(val: Any, default: float = 0.0) -> float:
+    if val is None:
+        return default
+    return float(val)
+
+
+def compute_pbi_rar_scores(
+    retail_pct: float,
+    retail_delta_mom: float,
+    sid_change_pct: float,
+    underwater_pct: float,
+    estimated_nyangkut_pct: float,
+) -> tuple[float, float]:
+    """Compute canonical RAR & PBI scores; rallying stocks (underwater_pct >= 0) get PBI = 0.0."""
+    rar_score = round(
+        min(200.0, (retail_pct * 1.5) + (max(0.0, retail_delta_mom) * 12.0) + (max(0.0, sid_change_pct) * 4.0)),
+        1,
+    )
+    if underwater_pct >= 0.0:
+        return rar_score, 0.0
+    pbi_score = round(
+        min(
+            100.0,
+            (min(rar_score, 100.0) * 0.45) + (min(-underwater_pct, 60.0) * 0.90) + (estimated_nyangkut_pct * 0.15),
+        ),
+        1,
+    )
+    return rar_score, pbi_score
 
 
 def get_latest_market_and_ksei_dates(db: Session) -> tuple[date, date, str, str, str]:
     """Menentukan tanggal harga pasar terkini dan cut-off snapshot KSEI bulanan terbaru."""
-    latest_price_date = db.execute(text("SELECT MAX(date) FROM prices")).scalar()
+    latest_price_date = db.execute(text("SELECT MAX(date) FROM prices WHERE close > 0 AND volume > 0")).scalar()
     if not latest_price_date:
         latest_price_date = date.today()
     elif hasattr(latest_price_date, "date"):
@@ -502,18 +64,8 @@ def get_latest_market_and_ksei_dates(db: Session) -> tuple[date, date, str, str,
     if latest_ksei_db is not None:
         ksei_snapshot_date = latest_ksei_db.date() if hasattr(latest_ksei_db, "date") else latest_ksei_db
     else:
-        year = latest_price_date.year
-        month = latest_price_date.month
-        day = latest_price_date.day
-
-        if day >= 10:
-            first_of_this_month = date(year, month, 1)
-            ksei_snapshot_date = first_of_this_month - timedelta(days=1)
-        else:
-            first_of_this_month = date(year, month, 1)
-            prev_month_end = first_of_this_month - timedelta(days=1)
-            first_of_prev_month = date(prev_month_end.year, prev_month_end.month, 1)
-            ksei_snapshot_date = first_of_prev_month - timedelta(days=1)
+        first_of_this_month = date(latest_price_date.year, latest_price_date.month, 1)
+        ksei_snapshot_date = first_of_this_month - timedelta(days=1)
 
     ksei_label = f"{ksei_snapshot_date.day} {MONTH_NAMES_ID[ksei_snapshot_date.month - 1]} {ksei_snapshot_date.year}"
     price_label = f"{latest_price_date.day} {MONTH_NAMES_ID[latest_price_date.month - 1]} {latest_price_date.year}"
@@ -523,73 +75,84 @@ def get_latest_market_and_ksei_dates(db: Session) -> tuple[date, date, str, str,
 
 
 def _get_ticker_name(ticker: str, db: Session) -> str:
-    """Ambil nama emiten dari master tickers atau benchmark profile."""
-    if ticker in BENCHMARK_PROFILES:
-        return BENCHMARK_PROFILES[ticker]["name"]
+    """Ambil nama emiten resmi dari master tickers atau ownership_staging."""
     res = db.execute(text("SELECT name FROM tickers WHERE ticker = :t"), {"t": ticker}).fetchone()
     if res and res[0]:
         return str(res[0])
+    res_p = db.execute(
+        text("SELECT name FROM ownership_staging.idx_company_profiles WHERE ticker = :t"),
+        {"t": ticker},
+    ).fetchone()
+    if res_p and res_p[0]:
+        return str(res_p[0])
     return f"{ticker} Tbk"
 
 
-def compute_volume_nodes_and_vwap(ticker: str, db: Session, lookback_days: int = 180) -> tuple[float, float, list[dict[str, Any]]]:
-    """Hitung Volume by Price distribution nodes dan VWAP akumulasi dari table `prices`."""
-    latest_date = db.execute(text("SELECT MAX(date) FROM prices")).scalar() or date.today()
+def _compute_volume_metrics(
+    ticker: str, db: Session, lookback_days: int = 180
+) -> tuple[float, float, list[dict[str, Any]], float, bool]:
+    """Hitung VWAP resmi (prices.value/volume), distribution nodes, dan exact nyangkut ratio."""
+    latest_date = db.execute(text("SELECT MAX(date) FROM prices WHERE close > 0 AND volume > 0")).scalar() or date.today()
     cutoff_date = latest_date - timedelta(days=lookback_days)
-    
-    rows = db.execute(text("""
-        SELECT close, volume 
-        FROM prices 
-        WHERE ticker = :ticker AND date >= :cutoff AND volume > 0 AND close > 0
-        ORDER BY date ASC
-    """), {"ticker": ticker, "cutoff": cutoff_date}).fetchall()
-    
-    if not rows:
-        rows = db.execute(text("""
-            SELECT close, volume 
-            FROM prices 
-            WHERE ticker = :ticker AND volume > 0 AND close > 0
-            ORDER BY date DESC 
-            LIMIT 100
-        """), {"ticker": ticker}).fetchall()
+
+    rows = db.execute(
+        text("""
+            SELECT close, volume, COALESCE(NULLIF(value, 0), close * volume) AS val
+            FROM prices
+            WHERE ticker = :ticker AND date >= :cutoff AND volume > 0 AND close > 0
+            ORDER BY date ASC
+        """),
+        {"ticker": ticker, "cutoff": cutoff_date},
+    ).fetchall()
 
     if not rows:
-        return 100.0, 100.0, [
-            {"price": 100.0, "volumePct": 100.0, "isNyangkutZone": False}
-        ]
+        rows = db.execute(
+            text("""
+                SELECT close, volume, COALESCE(NULLIF(value, 0), close * volume) AS val
+                FROM prices
+                WHERE ticker = :ticker AND volume > 0 AND close > 0
+                ORDER BY date DESC
+                LIMIT 100
+            """),
+            {"ticker": ticker},
+        ).fetchall()
+        rows = list(reversed(rows))
 
-    data: list[tuple[float, int]] = [(float(r[0]), int(r[1])) for r in rows]
-    current_price = data[-1][0] if rows else 100.0
+    if not rows:
+        return 0.0, 0.0, [{"price": 0.0, "volumePct": 100.0, "isNyangkutZone": False}], 0.0, True
 
-    total_volume = sum(v for _, v in data)
-    if total_volume == 0:
-        return current_price, current_price, [
-            {"price": current_price, "volumePct": 100.0, "isNyangkutZone": False}
-        ]
+    data: list[tuple[float, int, float]] = [(float(r[0]), int(r[1]), float(r[2])) for r in rows]
+    current_price = round(data[-1][0], 2)
+    total_volume = sum(v for _, v, _ in data)
+    if total_volume <= 0:
+        return current_price, current_price, [{"price": current_price, "volumePct": 100.0, "isNyangkutZone": False}], 0.0, True
 
-    total_dollar_vol = sum(p * v for p, v in data)
-    vwap = round(total_dollar_vol / total_volume, 2)
+    vwap = round(sum(val for _, _, val in data) / total_volume, 2)
+    exact_nyangkut_pct = round(sum(v for c, v, _ in data if c > current_price) / total_volume * 100.0, 1)
 
-    prices = [p for p, _ in data]
-    min_p = min(prices)
-    max_p = max(prices)
-    
+    prices_list = [p for p, _, _ in data]
+    min_p = min(prices_list)
+    max_p = max(prices_list)
     if min_p == max_p:
-        nodes = [{"price": current_price, "volumePct": 100.0, "isNyangkutZone": False}]
-        return current_price, vwap, nodes
+        return (
+            current_price,
+            vwap,
+            [{"price": current_price, "volumePct": 100.0, "isNyangkutZone": False}],
+            exact_nyangkut_pct,
+            False,
+        )
 
     num_bins = 5
     bin_size = (max_p - min_p) / num_bins
     bin_volumes = [0] * num_bins
     bin_mid_prices = [round(min_p + (i + 0.5) * bin_size, 2) for i in range(num_bins)]
-
-    for p, v in data:
+    for p, v, _ in data:
         idx = min(int((p - min_p) / bin_size), num_bins - 1)
         bin_volumes[idx] += v
 
     nodes = []
     for i in reversed(range(num_bins)):
-        pct = round((bin_volumes[i] / total_volume) * 100, 1) if total_volume > 0 else 0.0
+        pct = round((bin_volumes[i] / total_volume) * 100.0, 1)
         price_lvl = bin_mid_prices[i]
         nodes.append({
             "price": price_lvl,
@@ -597,100 +160,171 @@ def compute_volume_nodes_and_vwap(ticker: str, db: Session, lookback_days: int =
             "isNyangkutZone": price_lvl > current_price,
         })
 
+    return current_price, vwap, nodes, exact_nyangkut_pct, False
+
+
+def compute_volume_nodes_and_vwap(
+    ticker: str, db: Session, lookback_days: int = 180
+) -> tuple[float, float, list[dict[str, Any]]]:
+    """Hitung Volume by Price distribution nodes dan VWAP akumulasi dari table `prices`."""
+    current_price, vwap, nodes, _, _ = _compute_volume_metrics(ticker, db, lookback_days=lookback_days)
     return current_price, vwap, nodes
 
 
-def _get_overview_and_trends(
+def _build_overview_and_trends(
     ticker: str,
-    profile: Optional[dict[str, Any]],
     current_price: float,
+    mom_history: list[Any],
     total_sid: int,
     retail_pct: float,
     foreign_named_pct: float,
     foreign_hidden_pct: float,
     db: Session,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    """Menyusun overviewStats dan 4 trendCards sesuai referensi visual KSEI Ownership."""
-    if profile and "overviewStats" in profile and "trendCards" in profile:
-        return profile["overviewStats"], profile["trendCards"]
+    """Susun overviewStats dan 4 trendCards dari data resmi KSEI/IDX DB (tanpa data sintetis)."""
+    conglo_rows = db.execute(
+        text("""
+            SELECT STRING_AGG(DISTINCT group_name, ' / ' ORDER BY group_name)
+            FROM ownership_staging.v_conglomerate_members
+            WHERE ticker = :t
+        """),
+        {"t": ticker},
+    ).scalar()
+    if not conglo_rows:
+        conglo_rows = db.execute(
+            text("SELECT conglomerate_group FROM master_emiten WHERE ticker = :t"),
+            {"t": ticker},
+        ).scalar()
+    konglo_str = str(conglo_rows) if conglo_rows else "-"
 
-    res_konglo = db.execute(text("SELECT conglomerate_group FROM master_emiten WHERE ticker = :t"), {"t": ticker}).fetchone()
-    konglo_str = str(res_konglo[0]) if res_konglo and res_konglo[0] else "-"
+    ksei_meta = db.execute(
+        text("""
+            SELECT total_shares, total_scriptless, pct_scriptless
+            FROM ownership_staging.v_composition_ksei_normalized
+            WHERE ticker = :t
+            ORDER BY period_date DESC
+            LIMIT 1
+        """),
+        {"t": ticker},
+    ).fetchone()
 
-    shares_proxy = max(500000000, int((current_price * 100000000) if current_price > 0 else 100000000))
-    mcap_val = (current_price * shares_proxy) / 1e9
-    market_cap_str = f"{mcap_val:,.0f} M".replace(",", ".")
+    total_shares = _f(ksei_meta.total_shares) if ksei_meta else 0.0
+    total_scriptless = _f(ksei_meta.total_scriptless) if ksei_meta else 0.0
+    pct_scriptless = _f(ksei_meta.pct_scriptless) if ksei_meta else 0.0
 
-    scripless_lots = int(shares_proxy / 100 * 0.95)
-    scripless_str = f"{scripless_lots:,.0f}".replace(",", ".")
-    free_float_val = min(99.0, max(10.0, retail_pct + foreign_hidden_pct))
-    
-    avg_lots = max(100, int((shares_proxy * (retail_pct / 100) / max(total_sid, 1)) / 100))
-    avg_rp = round((avg_lots * 100 * current_price) / 1e6, 1)
+    if total_shares <= 0:
+        cs_shares = db.execute(
+            text("SELECT listed_shares FROM company_shares WHERE ticker = :t ORDER BY as_of DESC LIMIT 1"),
+            {"t": ticker},
+        ).scalar()
+        total_shares = _f(cs_shares)
+
+    if total_shares > 0 and current_price > 0:
+        mcap_val = (current_price * total_shares) / 1e9
+        market_cap_str = f"{mcap_val:,.0f} M".replace(",", ".")
+    else:
+        market_cap_str = "—"
+
+    scripless_lots = int(total_scriptless / 100.0) if total_scriptless > 0 else 0
+    scripless_str = f"{scripless_lots:,.0f}".replace(",", ".") if scripless_lots > 0 else "—"
+    scripless_pct_text = f"{pct_scriptless:.2f}% dari total saham" if pct_scriptless > 0 else "Data scripless tidak tersedia"
+
+    pub_pct = db.execute(
+        text("""
+            SELECT COALESCE(SUM(pct), 0)
+            FROM company_shareholders
+            WHERE ticker = :t AND (name ILIKE 'Masyarakat%' OR name ILIKE 'Publik%')
+        """),
+        {"t": ticker},
+    ).scalar()
+    free_float_val = _f(pub_pct)
+    if free_float_val <= 0:
+        free_float_val = min(100.0, max(0.0, retail_pct + foreign_hidden_pct))
+
+    if total_sid > 0 and total_scriptless > 0 and current_price > 0:
+        avg_lots = int((total_scriptless * (retail_pct / 100.0) / total_sid) / 100.0)
+        avg_rp = round((avg_lots * 100.0 * current_price) / 1e6, 1)
+        avg_retail_str = f"{avg_lots:,} lot / Rp{avg_rp:.1f} jt".replace(",", ".")
+    else:
+        avg_retail_str = "—"
 
     overview_stats = {
         "marketCap": market_cap_str,
         "totalSahamScripless": scripless_str,
-        "scriplessPctText": "95.51% dari total saham",
+        "scriplessPctText": scripless_pct_text,
         "freeFloat": f"{free_float_val:.2f}%",
-        "jumlahPemegangSaham": f"{total_sid:,} SID".replace(",", "."),
-        "avgSahamRetail": f"{avg_lots:,} lot / Rp{avg_rp:.1f} jt".replace(",", "."),
+        "jumlahPemegangSaham": f"{total_sid:,} SID".replace(",", ".") if total_sid > 0 else "0 SID",
+        "avgSahamRetail": avg_retail_str,
         "konglo": konglo_str,
     }
 
     foreign_total = round(foreign_named_pct + foreign_hidden_pct, 2)
+    if mom_history:
+        ft_pts = [
+            {
+                "month": MONTH_NAMES_SHORT[r.period_date.month - 1],
+                "val": round(_f(r.foreign_named_pct) + _f(r.foreign_hidden_pct), 2),
+            }
+            for r in mom_history
+        ]
+        fh_pts = [
+            {"month": MONTH_NAMES_SHORT[r.period_date.month - 1], "val": round(_f(r.foreign_hidden_pct), 2)}
+            for r in mom_history
+        ]
+        rt_pts = [
+            {"month": MONTH_NAMES_SHORT[r.period_date.month - 1], "val": round(_f(r.retail_pct), 2)}
+            for r in mom_history
+        ]
+        sid_pts = [
+            {"month": MONTH_NAMES_SHORT[r.period_date.month - 1], "val": float(int(r.total_sid or 0))}
+            for r in mom_history
+        ]
+    else:
+        ft_pts = [{"month": "Kini", "val": foreign_total}]
+        fh_pts = [{"month": "Kini", "val": round(foreign_hidden_pct, 2)}]
+        rt_pts = [{"month": "Kini", "val": round(retail_pct, 2)}]
+        sid_pts = [{"month": "Kini", "val": float(total_sid)}]
+
+    def _pp_change(pts: list[dict[str, Any]]) -> str:
+        if len(pts) < 2:
+            return "Snapshot tunggal"
+        delta = pts[-1]["val"] - pts[-2]["val"]
+        return f"{delta:+.2f}pp vs {pts[-2]['month']}"
+
+    def _sid_change(pts: list[dict[str, Any]]) -> str:
+        if len(pts) < 2 or pts[-2]["val"] <= 0:
+            return "Snapshot tunggal"
+        pct = ((pts[-1]["val"] - pts[-2]["val"]) / pts[-2]["val"]) * 100.0
+        return f"{pct:+.2f}% vs {pts[-2]['month']}"
+
     trend_cards = [
         {
             "label": "% FOREIGN TOTAL",
             "value": f"{foreign_total:.2f}%",
-            "change": "-1.85pp vs Agu",
+            "change": _pp_change(ft_pts),
             "color": "#3b82f6",
-            "points": [
-                {"month": "Mei", "val": round(foreign_total + 3.73, 2)},
-                {"month": "Jun", "val": round(foreign_total + 3.43, 2)},
-                {"month": "Jul", "val": round(foreign_total + 2.43, 2)},
-                {"month": "Agu", "val": round(foreign_total + 1.85, 2)},
-                {"month": "Sep", "val": foreign_total},
-            ],
+            "points": ft_pts,
         },
         {
             "label": "% FOREIGN HIDDEN PLAYER",
             "value": f"{foreign_hidden_pct:.2f}%",
-            "change": "-3.90pp vs Agu",
+            "change": _pp_change(fh_pts),
             "color": "#f59e0b",
-            "points": [
-                {"month": "Mei", "val": round(foreign_hidden_pct + 3.88, 2)},
-                {"month": "Jun", "val": round(foreign_hidden_pct + 3.88, 2)},
-                {"month": "Jul", "val": round(foreign_hidden_pct + 3.88, 2)},
-                {"month": "Agu", "val": round(foreign_hidden_pct + 3.90, 2)},
-                {"month": "Sep", "val": foreign_hidden_pct},
-            ],
+            "points": fh_pts,
         },
         {
             "label": "% RETAIL (PAHLAWAN BURSA)",
             "value": f"{retail_pct:.2f}%",
-            "change": "+1.23pp vs Agu",
+            "change": _pp_change(rt_pts),
             "color": "#10b981",
-            "points": [
-                {"month": "Mei", "val": round(max(0.1, retail_pct - 1.28), 2)},
-                {"month": "Jun", "val": round(max(0.1, retail_pct - 1.28), 2)},
-                {"month": "Jul", "val": round(max(0.1, retail_pct - 1.18), 2)},
-                {"month": "Agu", "val": round(max(0.1, retail_pct - 1.23), 2)},
-                {"month": "Sep", "val": retail_pct},
-            ],
+            "points": rt_pts,
         },
         {
             "label": "JUMLAH SID (INVESTOR)",
             "value": f"{total_sid:,}".replace(",", "."),
-            "change": "+1.80% vs Jul",
+            "change": _sid_change(sid_pts),
             "color": "#8b5cf6",
-            "points": [
-                {"month": "Mei", "val": int(total_sid * 0.88)},
-                {"month": "Jun", "val": int(total_sid * 0.91)},
-                {"month": "Jul", "val": int(total_sid * 0.96)},
-                {"month": "Agu", "val": int(total_sid * 0.98)},
-                {"month": "Sep", "val": total_sid},
-            ],
+            "points": sid_pts,
         },
     ]
 
@@ -698,111 +332,102 @@ def _get_overview_and_trends(
 
 
 def get_or_calculate_nyangkut_data(ticker: str, db: Session) -> dict[str, Any]:
-    """Mengambil atau menghitung metriks lengkap Dashboard Nyangkut untuk satu emiten dengan tanggal dinamis."""
+    """Mengambil metrik Nyangkut Tracker berbasis data KSEI resmi & harga pasar aktual (READ-ONLY)."""
     ticker_upper = ticker.strip().upper()
     name = _get_ticker_name(ticker_upper, db)
-    
-    _, ksei_snapshot_date, ksei_label, _, update_lag_label = get_latest_market_and_ksei_dates(db)
-    current_price, vwap, volume_nodes = compute_volume_nodes_and_vwap(ticker_upper, db)
-    profile = BENCHMARK_PROFILES.get(ticker_upper)
-    
-    if profile:
-        avg_accum = vwap if vwap > 0 else current_price
-        underwater_pct = round(((current_price - avg_accum) / avg_accum) * 100, 2) if avg_accum > 0 else 0.0
-        volume_nyangkut_pct = sum(n["volumePct"] for n in volume_nodes if n["isNyangkutZone"])
-        floor_pct = 40.0 if underwater_pct < 0 else 10.0
-        is_estimated = volume_nyangkut_pct < floor_pct
-        estimated_nyangkut_pct = round(max(volume_nyangkut_pct, floor_pct), 1)
 
-        total_sid = profile["total_sid"]
-        sid_change_mom = profile["sid_change_mom"]
-        sid_change_pct = profile["sid_change_pct"]
-        sparkline_sid = profile["sparkline"]
-        ownership = profile["ownership"]
-        rar_score = profile["rar_score"]
-        pbi_score = profile["pbi_score"]
-        is_hero_badge = underwater_pct < 0 and sid_change_mom > 0
+    _, _, ksei_label, _, update_lag_label = get_latest_market_and_ksei_dates(db)
+    current_price, vwap, volume_nodes, exact_nyangkut_pct, is_estimated = _compute_volume_metrics(ticker_upper, db)
 
-        # Extract percentages
-        own_map = {o["category"]: o["pct"] for o in ownership}
-        fn_pct = own_map.get("Foreign Named", 44.1)
-        fh_pct = own_map.get("Foreign Hidden Player", own_map.get("Foreign Hidden", 25.9))
-        rt_pct = own_map.get("Retail (Pahlawan Bursa)", own_map.get("Retail", 15.8))
-        overview_stats, trend_cards = _get_overview_and_trends(
-            ticker_upper, profile, current_price, total_sid, rt_pct, fn_pct, fh_pct, db
-        )
-
-    else:
-        sh_rows = db.execute(text("""
-            SELECT name, pct, is_controlling 
-            FROM company_shareholders 
+    mom_rows = db.execute(
+        text("""
+            SELECT period_date, total_sid, sid_change_mom, sid_change_pct,
+                   foreign_named_pct, foreign_hidden_pct, retail_pct, local_non_retail_pct
+            FROM monthly_ownership_metrics
             WHERE ticker = :ticker
-            ORDER BY pct DESC
-        """), {"ticker": ticker_upper}).fetchall()
+            ORDER BY period_date DESC
+            LIMIT 6
+        """),
+        {"ticker": ticker_upper},
+    ).fetchall()
+    mom_history = list(reversed(mom_rows))
+    latest_mom = mom_history[-1] if mom_history else None
+    prev_mom = mom_history[-2] if len(mom_history) >= 2 else None
 
-        retail_pct = 0.0
+    if latest_mom:
+        foreign_named_pct = round(_f(latest_mom.foreign_named_pct), 2)
+        foreign_hidden_pct = round(_f(latest_mom.foreign_hidden_pct), 2)
+        retail_pct = round(_f(latest_mom.retail_pct), 2)
+        local_non_retail_pct = round(_f(latest_mom.local_non_retail_pct), 2)
+        total_sid = int(latest_mom.total_sid or 0)
+        sid_change_mom = int(latest_mom.sid_change_mom or 0)
+        sid_change_pct = round(_f(latest_mom.sid_change_pct), 2)
+        retail_delta_mom = retail_pct - round(_f(prev_mom.retail_pct), 2) if prev_mom else 0.0
+    else:
         foreign_named_pct = 0.0
+        foreign_hidden_pct = 0.0
+        retail_pct = 0.0
         local_non_retail_pct = 0.0
-        
-        for r in sh_rows:
-            n_name = str(r[0]).strip().lower()
-            pct_val = float(r[1])
-            if "masyarakat" in n_name or "publik" in n_name:
-                retail_pct += pct_val
-            elif any(w in n_name for w in ["ltd", "pte", "inc", "holding", "investments", "capital", "fund"]) and not any(w in n_name for w in ["pt ", "tbk", "persero", "indonesia"]):
-                foreign_named_pct += pct_val
-            else:
-                local_non_retail_pct += pct_val
+        total_sid = 0
+        sid_change_mom = 0
+        sid_change_pct = 0.0
+        retail_delta_mom = 0.0
+        is_estimated = True
 
-        if retail_pct == 0.0:
-            retail_pct = 25.0
-        if foreign_named_pct == 0.0:
-            foreign_named_pct = 20.0
-            
-        remaining = max(0.0, 100.0 - retail_pct - foreign_named_pct)
-        foreign_hidden_pct = round(remaining * 0.35, 1)
-        local_non_retail_pct = round(remaining * 0.65, 1)
-        retail_pct = round(retail_pct, 1)
-        foreign_named_pct = round(foreign_named_pct, 1)
+    ownership = [
+        {
+            "category": "Foreign Named",
+            "pct": foreign_named_pct,
+            "color": "#3b82f6",
+            "desc": "Foreign Named (Institusi Asing Terdaftar)",
+        },
+        {
+            "category": "Foreign Hidden Player",
+            "pct": foreign_hidden_pct,
+            "color": "#0ea5e9",
+            "desc": "Foreign Hidden Player (Nominee / Custody)",
+        },
+        {
+            "category": "Retail (Pahlawan Bursa)",
+            "pct": retail_pct,
+            "color": "#10b981",
+            "desc": "Retail (Pahlawan Bursa Investor Ritel)",
+        },
+        {
+            "category": "Lokal Non-Ritel",
+            "pct": local_non_retail_pct,
+            "color": "#475569",
+            "desc": "Lokal Non-Ritel (Institusi Domestik)",
+        },
+    ]
 
-        ownership = [
-            {"category": "Foreign Named", "pct": foreign_named_pct, "color": "#3b82f6", "desc": "Foreign Named (Institusi Asing Terdaftar)"},
-            {"category": "Foreign Hidden Player", "pct": foreign_hidden_pct, "color": "#0ea5e9", "desc": "Foreign Hidden Player (Nominee / Custody)"},
-            {"category": "Retail (Pahlawan Bursa)", "pct": retail_pct, "color": "#10b981", "desc": "Retail (Pahlawan Bursa Investor Ritel)"},
-            {"category": "Lokal Non-Ritel", "pct": local_non_retail_pct, "color": "#475569", "desc": "Lokal Non-Ritel (Institusi Domestik)"},
-        ]
+    avg_accum = vwap if vwap > 0 else current_price
+    underwater_pct = round(((current_price - avg_accum) / avg_accum) * 100.0, 2) if avg_accum > 0 else 0.0
+    estimated_nyangkut_pct = exact_nyangkut_pct
 
-        avg_accum = vwap
-        underwater_pct = round(((current_price - avg_accum) / avg_accum) * 100, 2) if avg_accum > 0 else 0.0
-        volume_nyangkut_pct = sum(n["volumePct"] for n in volume_nodes if n["isNyangkutZone"])
-        floor_pct = 30.0 if underwater_pct < 0 else 10.0
-        is_estimated = volume_nyangkut_pct < floor_pct
-        estimated_nyangkut_pct = round(max(volume_nyangkut_pct, floor_pct), 1)
+    rar_score, pbi_score = compute_pbi_rar_scores(
+        retail_pct=retail_pct,
+        retail_delta_mom=retail_delta_mom,
+        sid_change_pct=sid_change_pct,
+        underwater_pct=underwater_pct,
+        estimated_nyangkut_pct=estimated_nyangkut_pct,
+    )
+    is_hero_badge = bool(underwater_pct < -5.0 and (retail_delta_mom > 0.0 or sid_change_mom > 0))
 
-        total_sid = int(max(5000, retail_pct * 1200))
-        sid_change_mom = int(total_sid * 0.025)
-        sid_change_pct = 2.5
-        sparkline_sid = [
-            int(total_sid * 0.90),
-            int(total_sid * 0.92),
-            int(total_sid * 0.94),
-            int(total_sid * 0.96),
-            int(total_sid * 0.98),
-            total_sid,
-        ]
-        
-        rar_score = round(100.0 + (retail_pct * 0.8), 1)
-        pbi_score = round(min(95.0, (rar_score * 0.4) + (abs(underwater_pct) * 0.8)), 1)
-        is_hero_badge = underwater_pct < -5.0
+    sparkline_sid = [int(r.total_sid or 0) for r in mom_history] if mom_history else [total_sid]
+    if len(sparkline_sid) == 1:
+        sparkline_sid = sparkline_sid * 2
 
-        overview_stats, trend_cards = _get_overview_and_trends(
-            ticker_upper, None, current_price, total_sid, retail_pct, foreign_named_pct, foreign_hidden_pct, db
-        )
-
-    # Catatan Arsitektur (Audit 2026-11-05):
-    # API InvestOwl berstatus READ-ONLY. Penulisan ke `monthly_ownership_metrics` dari request GET
-    # dinonaktifkan untuk mencegah pencemaran data sintetis ke modul Avenium dan ML pipeline.
-    # Seluruh data kepemilikan kanonikal dikelola terpusat oleh SMtracker / ownership_staging.
+    overview_stats, trend_cards = _build_overview_and_trends(
+        ticker_upper,
+        current_price,
+        mom_history,
+        total_sid,
+        retail_pct,
+        foreign_named_pct,
+        foreign_hidden_pct,
+        db,
+    )
 
     return {
         "ticker": ticker_upper,
@@ -811,8 +436,6 @@ def get_or_calculate_nyangkut_data(ticker: str, db: Session) -> dict[str, Any]:
         "avgAccumulationPrice": avg_accum,
         "underwaterPct": underwater_pct,
         "estimatedNyangkutPct": estimated_nyangkut_pct,
-        # True bila angka nyangkut memakai floor sintetis (volume node asli di bawah ambang),
-        # bukan murni hasil agregasi volume node.
         "isEstimated": is_estimated,
         "totalSid": total_sid,
         "sidChangeMoM": sid_change_mom,
@@ -831,32 +454,33 @@ def get_or_calculate_nyangkut_data(ticker: str, db: Session) -> dict[str, Any]:
 
 
 def get_leaderboard(db: Session, limit: int = 15) -> list[dict[str, Any]]:
-    """Mengembalikan daftar Leaderboard Pahlawan Bursa (peringkat saham dengan akumulasi ritel saat harga turun)."""
+    """Mengembalikan daftar Leaderboard Pahlawan Bursa berbasis metrik resmi `monthly_ownership_metrics`."""
     _, ksei_snapshot_date, _, _, _ = get_latest_market_and_ksei_dates(db)
 
-    for t in BENCHMARK_PROFILES.keys():
-        get_or_calculate_nyangkut_data(t, db)
+    rows = db.execute(
+        text("""
+            SELECT 
+                m.ticker,
+                COALESCE(t.name, m.ticker) AS name,
+                m.pbi_score,
+                m.rar_score,
+                m.underwater_pct AS price_drop_pct,
+                m.sid_change_mom AS sid_growth_mom,
+                m.current_price,
+                m.avg_accumulation_price
+            FROM monthly_ownership_metrics m
+            LEFT JOIN tickers t ON m.ticker = t.ticker
+            WHERE m.period_date = :ksei_date
+              AND m.pbi_score > 0
+              AND m.underwater_pct < 0
+            ORDER BY m.pbi_score DESC, m.underwater_pct ASC
+            LIMIT :limit
+        """),
+        {"ksei_date": ksei_snapshot_date, "limit": limit},
+    ).fetchall()
 
-    rows = db.execute(text("""
-        SELECT 
-            m.ticker,
-            COALESCE(t.name, m.ticker) as name,
-            m.pbi_score,
-            m.rar_score,
-            m.underwater_pct as price_drop_pct,
-            m.sid_change_mom as sid_growth_mom,
-            m.current_price,
-            m.avg_accumulation_price
-        FROM monthly_ownership_metrics m
-        LEFT JOIN tickers t ON m.ticker = t.ticker
-        WHERE m.period_date = :ksei_date
-        ORDER BY m.pbi_score DESC
-        LIMIT :limit
-    """), {"ksei_date": ksei_snapshot_date, "limit": limit}).fetchall()
-
-    leaderboard = []
-    for rank, r in enumerate(rows, start=1):
-        leaderboard.append({
+    return [
+        {
             "rank": rank,
             "ticker": str(r[0]),
             "name": str(r[1]),
@@ -866,27 +490,27 @@ def get_leaderboard(db: Session, limit: int = 15) -> list[dict[str, Any]]:
             "sidGrowthMoM": int(r[5]) if r[5] is not None else 0,
             "currentPrice": float(r[6]) if r[6] is not None else 0.0,
             "avgAccumulationPrice": float(r[7]) if r[7] is not None else 0.0,
-        })
-
-    return leaderboard
+        }
+        for rank, r in enumerate(rows, start=1)
+    ]
 
 
 def get_nyangkut_summary_stats(db: Session) -> dict[str, Any]:
     """Ringkasan statistik makro bursa terkait dinamika investor ritel & kepemilikan."""
     _, ksei_snapshot_date, ksei_label, _, _ = get_latest_market_and_ksei_dates(db)
 
-    for t in ["GOTO", "BBRI", "BUMI", "BUKA", "ASII"]:
-        get_or_calculate_nyangkut_data(t, db)
-
-    res = db.execute(text("""
-        SELECT 
-            COUNT(*) as total_stocks,
-            AVG(estimated_nyangkut_pct) as avg_nyangkut_pct,
-            SUM(total_sid) as total_tracked_sid,
-            COUNT(*) FILTER (WHERE is_hero_badge = TRUE) as hero_stocks_count
-        FROM monthly_ownership_metrics
-        WHERE period_date = :ksei_date
-    """), {"ksei_date": ksei_snapshot_date}).fetchone()
+    res = db.execute(
+        text("""
+            SELECT 
+                COUNT(*) AS total_stocks,
+                AVG(estimated_nyangkut_pct) FILTER (WHERE current_price > 0) AS avg_nyangkut_pct,
+                SUM(total_sid) AS total_tracked_sid,
+                COUNT(*) FILTER (WHERE is_hero_badge = TRUE) AS hero_stocks_count
+            FROM monthly_ownership_metrics
+            WHERE period_date = :ksei_date
+        """),
+        {"ksei_date": ksei_snapshot_date},
+    ).fetchone()
 
     return {
         "periodDate": ksei_label,
@@ -905,40 +529,43 @@ def search_tickers_prediction(query: str, db: Session, limit: int = 8) -> list[d
 
     _, ksei_snapshot_date, _, _, _ = get_latest_market_and_ksei_dates(db)
     term = f"%{q_clean}%"
-    rows = db.execute(text("""
-        SELECT 
-            t.ticker, 
-            t.name, 
-            COALESCE(t.sector, 'Saham BEI') as sector,
-            COALESCE(m.is_hero_badge, FALSE) as is_hero_badge,
-            m.underwater_pct
-        FROM tickers t
-        LEFT JOIN monthly_ownership_metrics m ON t.ticker = m.ticker AND m.period_date = :ksei_date
-        WHERE t.ticker ILIKE :term OR t.name ILIKE :term
-        ORDER BY 
-            CASE 
-                WHEN t.ticker = :exact THEN 0
-                WHEN t.ticker LIKE :prefix THEN 1
-                WHEN t.name ILIKE :prefix THEN 2
-                ELSE 3 
-            END,
-            t.ticker ASC
-        LIMIT :limit
-    """), {
-        "term": term, 
-        "exact": q_clean, 
-        "prefix": f"{q_clean}%", 
-        "ksei_date": ksei_snapshot_date,
-        "limit": limit
-    }).fetchall()
+    rows = db.execute(
+        text("""
+            SELECT 
+                t.ticker, 
+                t.name, 
+                COALESCE(t.sector, 'Saham BEI') AS sector,
+                COALESCE(m.is_hero_badge, FALSE) AS is_hero_badge,
+                m.underwater_pct
+            FROM tickers t
+            LEFT JOIN monthly_ownership_metrics m ON t.ticker = m.ticker AND m.period_date = :ksei_date
+            WHERE t.ticker ILIKE :term OR t.name ILIKE :term
+            ORDER BY 
+                CASE 
+                    WHEN t.ticker = :exact THEN 0
+                    WHEN t.ticker LIKE :prefix THEN 1
+                    WHEN t.name ILIKE :prefix THEN 2
+                    ELSE 3 
+                END,
+                t.ticker ASC
+            LIMIT :limit
+        """),
+        {
+            "term": term,
+            "exact": q_clean,
+            "prefix": f"{q_clean}%",
+            "limit": limit,
+            "ksei_date": ksei_snapshot_date,
+        },
+    ).fetchall()
 
-    results = []
-    for r in rows:
-        results.append({
+    return [
+        {
             "ticker": str(r[0]),
             "name": str(r[1]),
             "sector": str(r[2]),
             "isHeroBadge": bool(r[3]),
             "underwaterPct": float(r[4]) if r[4] is not None else None,
-        })
-    return results
+        }
+        for r in rows
+    ]
